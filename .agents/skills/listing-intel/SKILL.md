@@ -46,7 +46,7 @@ Do not invent a sample address.
 
 Run this block once, from the workspace folder. Skip the download only if both
 `bin/listing-intel --version` and `bin/listing-intel-ocr --version` print
-`0.4.0 or newer`. Otherwise run the block.
+`0.5.0 or newer`. Otherwise run the block.
 
 ```sh
 mkdir -p bin

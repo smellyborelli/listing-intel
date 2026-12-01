@@ -115,7 +115,7 @@ while index < arguments.count {
         guard index < arguments.count else { usage() }
         outputPath = arguments[index]
     case "--version":
-        print("listing-intel-ocr 0.4.0")
+        print("listing-intel-ocr 0.5.0")
         exit(0)
     default:
         guard inputPath == nil else {
