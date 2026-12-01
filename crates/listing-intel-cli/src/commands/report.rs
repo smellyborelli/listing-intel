@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 
 use listing_intel_core::sources::{fema, fred, zillow};
 use listing_intel_core::{
-    CompsOptions, CsvSource, DeedReport, Error, HttpTransport, MarketReport, PermitQuery,
-    PermitReport, PermitStatus, ReportData, ReportGap, Result, TownHttp, Transfer, VcgiClient,
-    analyze, build_stack, canonical_zip_url, default_cache_dir, default_town_cache_dir,
-    lookup_town, not_configured_gap, offline_report, parse_assessor_card, parse_deed_paste,
-    parse_permit_page, retrieved_at_today, slug_from_address, town_config, transfers_for_span,
-    zip_from_address,
+    CompsOptions, CsvSource, DeedReport, Error, HttpTransport, MarketReport, ParcelLinks,
+    PermitQuery, PermitReport, PermitStatus, RecordContext, RecordSources, ReportData, ReportGap,
+    Result, TownHttp, Transfer, VcgiClient, analyze, build_stack, canonical_zip_url,
+    default_cache_dir, default_town_cache_dir, lookup_town, not_configured_gap, offline_report,
+    parse_assessor_card, parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today,
+    slug_from_address, town_config, transfers_for_span, zip_from_address,
 };
 
 use super::cards::WWDOCS_ORIGIN;
+use super::fixtures_dir;
 
 /// Everything the `report` subcommand accepts.
 #[derive(Debug, Clone)]
@@ -29,9 +30,14 @@ pub struct ReportArgs {
     pub assessor_paste: Option<PathBuf>,
     pub permits_paste: Option<PathBuf>,
     pub deed_paste: Option<PathBuf>,
+    pub assessor_pdf: Option<PathBuf>,
+    pub permits_pdf: Option<PathBuf>,
+    pub plans_dir: Option<PathBuf>,
+    pub deed_pdf: Option<PathBuf>,
     pub no_town: bool,
     pub out: Option<PathBuf>,
     pub json: bool,
+    pub offline: bool,
 }
 
 pub fn run(args: ReportArgs) -> Result<()> {
@@ -49,8 +55,16 @@ pub fn run(args: ReportArgs) -> Result<()> {
             .map(str::to_string)
     });
     let mut gaps = Vec::new();
+    let out = args
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("reports").join(slug_from_address(&address)));
 
-    let parcel_client = VcgiClient::online(HttpTransport::new()?);
+    let parcel_client = if args.offline {
+        VcgiClient::with_fixtures(HttpTransport::new()?, fixtures_dir())
+    } else {
+        VcgiClient::online(HttpTransport::new()?)
+    };
     let mut parcel = None;
     let mut parcel_retrieved_at = None;
     let mut transfers = Vec::new();
@@ -75,7 +89,13 @@ pub fn run(args: ReportArgs) -> Result<()> {
     }
 
     let mut town = None;
-    if !args.no_town {
+    if args.offline && !args.no_town {
+        gaps.push(ReportGap {
+            section: "Town assessment and tax".to_string(),
+            message: "Offline mode: the town grand list and tax record were not fetched."
+                .to_string(),
+        });
+    } else if !args.no_town {
         match parcel.as_ref() {
             Some(parcel) => {
                 let town_transport = TownHttp::new()?;
@@ -114,28 +134,35 @@ pub fn run(args: ReportArgs) -> Result<()> {
 
     let mut ptt_url = None;
     if let Some(year) = args.ptt_year {
-        match parcel.as_ref() {
-            Some(parcel) => {
-                let cache_dir = default_cache_dir();
-                match transfers_for_span(year, &parcel.span, &cache_dir) {
-                    Ok(lookup) => {
-                        ptt_url = Some(canonical_zip_url(year));
-                        for transfer in lookup.transfers {
-                            if !has_same_sale(&transfers, &transfer) {
-                                transfers.push(transfer);
+        if args.offline {
+            gaps.push(ReportGap {
+                section: "Sale history".to_string(),
+                message: format!("Offline mode: PTT year {year} was not fetched."),
+            });
+        } else {
+            match parcel.as_ref() {
+                Some(parcel) => {
+                    let cache_dir = default_cache_dir();
+                    match transfers_for_span(year, &parcel.span, &cache_dir) {
+                        Ok(lookup) => {
+                            ptt_url = Some(canonical_zip_url(year));
+                            for transfer in lookup.transfers {
+                                if !has_same_sale(&transfers, &transfer) {
+                                    transfers.push(transfer);
+                                }
                             }
                         }
+                        Err(error) => gaps.push(ReportGap {
+                            section: "Sale history".to_string(),
+                            message: error.to_string(),
+                        }),
                     }
-                    Err(error) => gaps.push(ReportGap {
-                        section: "Sale history".to_string(),
-                        message: error.to_string(),
-                    }),
                 }
+                None => gaps.push(ReportGap {
+                    section: "Sale history".to_string(),
+                    message: format!("PTT year {year} was skipped: no SPAN was resolved"),
+                }),
             }
-            None => gaps.push(ReportGap {
-                section: "Sale history".to_string(),
-                message: format!("PTT year {year} was skipped: no SPAN was resolved"),
-            }),
         }
     }
     transfers.sort_by(|left, right| right.close_date.cmp(&left.close_date));
@@ -165,40 +192,48 @@ pub fn run(args: ReportArgs) -> Result<()> {
         gaps.push(missing_comps_gap());
     }
 
-    let market = match &zip {
-        Some(zip) => {
-            let fred_transport = fred::FredHttp::new()?;
-            let fred_batch = fred::fetch_all(&fred_transport, &generated_at);
-            let zillow_transport = zillow::ZillowHttp::new()?;
-            let zillow_batch = zillow::fetch_all(
-                &zillow_transport,
-                zip,
-                &zillow::default_zillow_cache_dir(),
-                false,
-                &generated_at,
-            );
-            Some(MarketReport {
-                zip: zip.clone(),
-                points: fred_batch
-                    .points
-                    .iter()
-                    .chain(zillow_batch.points.iter())
-                    .cloned()
-                    .collect(),
-                gaps: fred_batch
-                    .gaps
-                    .iter()
-                    .chain(zillow_batch.gaps.iter())
-                    .cloned()
-                    .collect(),
-            })
-        }
-        None => {
-            gaps.push(ReportGap {
-                section: "Market".to_string(),
-                message: "no ZIP was found in the address and --zip was not given".to_string(),
-            });
-            None
+    let market = if args.offline {
+        gaps.push(ReportGap {
+            section: "Market".to_string(),
+            message: "Offline mode: market history was not fetched.".to_string(),
+        });
+        None
+    } else {
+        match &zip {
+            Some(zip) => {
+                let fred_transport = fred::FredHttp::new()?;
+                let fred_batch = fred::fetch_all(&fred_transport, &generated_at);
+                let zillow_transport = zillow::ZillowHttp::new()?;
+                let zillow_batch = zillow::fetch_all(
+                    &zillow_transport,
+                    zip,
+                    &zillow::default_zillow_cache_dir(),
+                    false,
+                    &generated_at,
+                );
+                Some(MarketReport {
+                    zip: zip.clone(),
+                    points: fred_batch
+                        .points
+                        .iter()
+                        .chain(zillow_batch.points.iter())
+                        .cloned()
+                        .collect(),
+                    gaps: fred_batch
+                        .gaps
+                        .iter()
+                        .chain(zillow_batch.gaps.iter())
+                        .cloned()
+                        .collect(),
+                })
+            }
+            None => {
+                gaps.push(ReportGap {
+                    section: "Market".to_string(),
+                    message: "no ZIP was found in the address and --zip was not given".to_string(),
+                });
+                None
+            }
         }
     };
 
@@ -207,20 +242,28 @@ pub fn run(args: ReportArgs) -> Result<()> {
         None => None,
     };
 
-    let flood_transport = HttpTransport::new()?;
-    let flood = match fema::flood_lookup(
-        &flood_transport,
-        &address,
-        args.town.as_deref(),
-        &generated_at,
-    ) {
-        Ok(flood) => Some(flood),
-        Err(error) => {
-            gaps.push(ReportGap {
-                section: "Flood".to_string(),
-                message: error.to_string(),
-            });
-            None
+    let flood = if args.offline {
+        gaps.push(ReportGap {
+            section: "Flood".to_string(),
+            message: "Offline mode: the FEMA flood lookup was not run.".to_string(),
+        });
+        None
+    } else {
+        let flood_transport = HttpTransport::new()?;
+        match fema::flood_lookup(
+            &flood_transport,
+            &address,
+            args.town.as_deref(),
+            &generated_at,
+        ) {
+            Ok(flood) => Some(flood),
+            Err(error) => {
+                gaps.push(ReportGap {
+                    section: "Flood".to_string(),
+                    message: error.to_string(),
+                });
+                None
+            }
         }
     };
 
@@ -368,6 +411,49 @@ pub fn run(args: ReportArgs) -> Result<()> {
         )),
     };
 
+    let record_book_page = latest_deed_book_page(&transfers).or_else(|| {
+        assessor.as_ref().and_then(|card| {
+            card.book
+                .clone()
+                .zip(card.page.clone())
+                .map(|(book, page)| format!("{book}/{page}"))
+        })
+    });
+    let record_links = ParcelLinks::for_town(
+        &town_name,
+        parcel
+            .as_ref()
+            .map(|parcel| parcel.span.as_str())
+            .unwrap_or_default(),
+        record_book_page.as_deref(),
+    );
+    let permit_plan_documents = permits
+        .as_ref()
+        .map(|report| {
+            report
+                .projects
+                .iter()
+                .map(|project| project.documents_in("Approved Plans"))
+                .sum()
+        })
+        .unwrap_or(0);
+    let prepared_records = prepare_records(
+        &out,
+        &RecordSources {
+            assessor_pdf: args.assessor_pdf.clone(),
+            permits_pdf: args.permits_pdf.clone(),
+            plans_dir: args.plans_dir.clone(),
+            deed_pdf: args.deed_pdf.clone(),
+        },
+        &RecordContext {
+            generated_at: generated_at.clone(),
+            links: record_links,
+            permit_plan_documents,
+        },
+    )?;
+    gaps.extend(prepared_records.gaps);
+    let records = Some(prepared_records.report);
+
     let offline_notes = build_offline_notes(
         &town_name,
         permits.as_ref(),
@@ -399,12 +485,10 @@ pub fn run(args: ReportArgs) -> Result<()> {
         flood,
         offline,
         offline_notes,
+        records,
         gaps,
     };
 
-    let out = args
-        .out
-        .unwrap_or_else(|| PathBuf::from("reports").join(slug_from_address(&address)));
     let paths = data.write(&out)?;
 
     if args.json {

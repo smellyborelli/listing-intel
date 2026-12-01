@@ -3,9 +3,10 @@
 use std::fmt::Write as _;
 
 use crate::offline::Bucket;
-use crate::report::{ReportData, money, money_float, trim_number};
+use crate::report::{ParcelLinks, ReportData, deal_sheet_rows, money, money_float, trim_number};
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
+use crate::town::{LAND_SURVEY_URL, PARCEL_VIEWER_URL};
 
 /// Render the whole pack as Markdown.
 pub fn render(data: &ReportData) -> String {
@@ -22,6 +23,7 @@ pub fn render(data: &ReportData) -> String {
     );
     out.push('\n');
 
+    section_deal_sheet(&mut out, data);
     section_subject(&mut out, data, data.parcel_retrieved_at.as_deref());
     section_reappraisal(&mut out, data);
     section_town(&mut out, data);
@@ -29,6 +31,7 @@ pub fn render(data: &ReportData) -> String {
     section_sales(&mut out, data);
     section_deed(&mut out, data);
     section_permits(&mut out, data);
+    section_records(&mut out, data);
     section_comps(&mut out, data);
     section_market(&mut out, data);
     section_build(&mut out, data);
@@ -38,6 +41,90 @@ pub fn render(data: &ReportData) -> String {
     section_limits(&mut out);
 
     out
+}
+
+fn section_deal_sheet(out: &mut String, data: &ReportData) {
+    out.push_str("## Deal sheet\n\n");
+    table(out, &["Item", "Value", "Source"], &deal_sheet_rows(data));
+}
+
+fn section_records(out: &mut String, data: &ReportData) {
+    out.push_str("## Records\n\n");
+    out.push_str("Folder: `records/`. Manifest: `records/manifest.csv`.\n\n");
+    let links = data.parcel_links();
+
+    match &data.records {
+        Some(records) => {
+            let rows: Vec<Vec<String>> = records
+                .rows
+                .iter()
+                .map(|row| {
+                    vec![
+                        row.record.clone(),
+                        if row.file.is_empty() {
+                            "not saved".to_string()
+                        } else {
+                            row.file.clone()
+                        },
+                        row.source.clone(),
+                        row.status.label().to_string(),
+                    ]
+                })
+                .collect();
+            table(out, &["Record", "File", "Source", "Status"], &rows);
+
+            if records.missing.is_empty() {
+                out.push_str("**Missing:** none.\n\n");
+            } else {
+                let missing = records
+                    .missing
+                    .iter()
+                    .map(|record| format!("{} — {}.", record.record, record.instruction))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let _ = writeln!(out, "**Missing:** {missing}\n");
+            }
+        }
+        None => out.push_str("No record staging ran. See `records/manifest.csv`.\n\n"),
+    }
+
+    records_links(out, &links);
+    gaps_for(out, data, "Records");
+}
+
+fn records_links(out: &mut String, links: &ParcelLinks) {
+    out.push_str("### Links\n\n");
+    if !links.span.is_empty() {
+        let _ = writeln!(
+            out,
+            "- [Vermont Parcel Viewer]({PARCEL_VIEWER_URL}) — Search SPAN {} (the viewer has no documented deep link).",
+            links.span
+        );
+        if let (Some(url), Some(form)) = (&links.vgsi_url, &links.vgsi_form) {
+            let _ = writeln!(out, "- [VGSI card]({url}) — Mblu {form}.");
+        }
+        let _ = writeln!(
+            out,
+            "- [WWDocs]({}) — SPAN {}.",
+            links.wwdocs_url, links.wwdocs_search
+        );
+        if let Some(url) = &links.deed_url {
+            let book_page = links
+                .book_page
+                .as_deref()
+                .map(|value| format!("Book/page {value}"))
+                .unwrap_or_else(|| "search by owner or address".to_string());
+            let _ = writeln!(out, "- [RECORDhub]({url}) — {book_page}.");
+        }
+        let _ = writeln!(
+            out,
+            "- [Vermont Land Survey Library]({LAND_SURVEY_URL}) — search the town and address for recorded surveys."
+        );
+    }
+    if let Some(url) = &links.permit_portal_url {
+        let _ = writeln!(out, "- [Town permit portal]({url}).");
+    }
+    out.push('\n');
 }
 
 fn section_subject(out: &mut String, data: &ReportData, date: Option<&str>) {

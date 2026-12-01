@@ -20,6 +20,19 @@ use tax::TaxRates;
 
 const TOWNS_TOML: &str = include_str!("../../data/towns.toml");
 
+/// The Killington VGSI instance.
+pub const VGSI_SEARCH_URL: &str = "https://gis.vgsi.com/KillingtonVT/Search.aspx";
+/// The state wastewater permit search.
+pub const WWDOCS_SEARCH_URL: &str = "https://anrweb.vt.gov/DEC/WWDocs/Default.aspx";
+/// The Killington deed tenant. `KillngtonVT` is Cott's spelling, not a typo.
+pub const DEED_SEARCH_URL: &str =
+    "https://recordhub.cottsystems.com/KillngtonVT/Portal/SearchSites/Home?OrganizationId=178";
+/// The statewide parcel viewer. It has no documented deep link; a person
+/// searches the SPAN there.
+pub const PARCEL_VIEWER_URL: &str = "https://maps.vcgi.vermont.gov/parcelviewer";
+/// The state survey archive.
+pub const LAND_SURVEY_URL: &str = "https://landsurvey.vermont.gov/";
+
 /// One configured town adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct TownConfig {
@@ -32,6 +45,9 @@ pub struct TownConfig {
     /// Newest recording the portal's index publishes. This date lags today.
     #[serde(default = "default_deed_index_thru")]
     pub deed_index_thru: String,
+    /// The town's online permit portal, when one is configured.
+    #[serde(default)]
+    pub permit_portal_url: Option<String>,
 }
 
 fn default_deed_index_from() -> String {

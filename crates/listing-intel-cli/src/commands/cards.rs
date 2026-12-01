@@ -4,18 +4,17 @@
 //! search cards for a human to open; it never fetches them. The saved pages
 //! come back through `report --assessor-paste` and `report --permits-paste`.
 
-use listing_intel_core::{Error, HttpTransport, Parcel, Result, Transfer, VcgiClient, format_span};
+use std::fmt::Write as _;
+
+use listing_intel_core::{
+    Error, HttpTransport, Parcel, Result, Transfer, VcgiClient, format_span, town_config,
+};
 use serde::Serialize;
 
-/// The Killington VGSI instance.
-pub const VGSI_SEARCH_URL: &str = "https://gis.vgsi.com/KillingtonVT/Search.aspx";
-/// The state wastewater permit search.
-pub const WWDOCS_SEARCH_URL: &str = "https://anrweb.vt.gov/DEC/WWDocs/Default.aspx";
+pub use listing_intel_core::{DEED_SEARCH_URL, VGSI_SEARCH_URL, WWDOCS_SEARCH_URL};
+
 /// The state site origin used to build document links from a saved page.
 pub const WWDOCS_ORIGIN: &str = "https://anrweb.vt.gov";
-/// The Killington deed tenant. `KillngtonVT` is Cott's spelling, not a typo.
-pub const DEED_SEARCH_URL: &str =
-    "https://recordhub.cottsystems.com/KillngtonVT/Portal/SearchSites/Home?OrganizationId=178";
 /// The zoning contact printed on the card.
 pub const ZONING_EMAIL: &str = "planning@killingtontown.com";
 /// The zoning phone, extension included.
@@ -41,6 +40,7 @@ pub struct ParcelCards {
     pub wwdocs_search: String,
     pub deed_url: Option<String>,
     pub deed_book_page: Option<String>,
+    pub permit_portal_url: Option<String>,
     pub zoning_email: Option<String>,
     pub zoning_phone: Option<String>,
     pub notes: Vec<String>,
@@ -106,6 +106,7 @@ fn build_cards(parcel: &Parcel, transfers: &[Transfer]) -> ParcelCards {
         wwdocs_search: span,
         deed_url,
         deed_book_page,
+        permit_portal_url: town_config(&parcel.town).and_then(|config| config.permit_portal_url),
         zoning_email,
         zoning_phone,
         notes,
@@ -140,62 +141,93 @@ fn latest_deed(transfers: &[Transfer]) -> Option<String> {
 }
 
 fn print_human(cards: &ParcelCards) {
-    println!("Address: {}", cards.address);
-    println!("SPAN: {}", cards.span);
-    println!("Town: {}", cards.town);
-    println!(
+    print!("{}", human_report(cards));
+}
+
+/// The human-readable card text, kept separate so tests can assert it.
+fn human_report(cards: &ParcelCards) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Address: {}", cards.address);
+    let _ = writeln!(out, "SPAN: {}", cards.span);
+    let _ = writeln!(out, "Town: {}", cards.town);
+    let _ = writeln!(
+        out,
         "Owner of record: {}",
         cards.owner.as_deref().unwrap_or("not reported")
     );
-    println!();
+    let _ = writeln!(
+        out,
+        "Town permit portal: {}",
+        cards
+            .permit_portal_url
+            .as_deref()
+            .unwrap_or("not configured")
+    );
+    out.push('\n');
 
-    println!("Assessor card (VGSI):");
+    out.push_str("Assessor card (VGSI):\n");
     match (&cards.vgsi_url, &cards.vgsi_search) {
         (Some(url), Some(search)) => {
-            println!("  URL: {url}");
-            println!("  Search: Mblu = {search}");
-            println!("  Save the parcel page and rerun report with --assessor-paste FILE.");
+            let _ = writeln!(out, "  URL: {url}");
+            let _ = writeln!(out, "  Search: Mblu = {search}");
+            out.push_str("  Save the parcel page and rerun report with --assessor-paste FILE.\n");
         }
         _ => {
-            println!(
+            let _ = writeln!(
+                out,
                 "  No VGSI card is configured for {}. The town lister handles the assessment card.",
                 cards.town
             );
         }
     }
-    println!();
+    out.push('\n');
 
-    println!("Wastewater permits (VTDEC WWDocs):");
-    println!("  URL: {}", cards.wwdocs_url);
-    println!("  Search: SPAN Number = {}", cards.wwdocs_search);
-    println!("  Save the results page and rerun report with --permits-paste FILE.");
-    println!();
+    out.push_str("Wastewater permits (VTDEC WWDocs):\n");
+    let _ = writeln!(out, "  URL: {}", cards.wwdocs_url);
+    let _ = writeln!(out, "  Search: SPAN Number = {}", cards.wwdocs_search);
+    out.push_str("  Save the results page and rerun report with --permits-paste FILE.\n");
+    out.push('\n');
 
-    println!("Deed index (RECORDhub):");
+    out.push_str("Deed index (RECORDhub):\n");
     match &cards.deed_url {
         Some(url) => {
-            println!("  URL: {url}");
+            let _ = writeln!(out, "  URL: {url}");
             match &cards.deed_book_page {
-                Some(value) => println!("  Search: Book {value}"),
-                None => println!("  Search: book/page not reported; search by owner or address."),
+                Some(value) => {
+                    let _ = writeln!(out, "  Search: Book {value}");
+                }
+                None => {
+                    out.push_str("  Search: book/page not reported; search by owner or address.\n")
+                }
             }
-            println!("  Save the index page and paste the rows.");
+            out.push_str("  Save the index page and paste the rows.\n");
         }
-        None => println!(
-            "  No RECORDhub tenant is configured for {}. The town clerk handles the land records.",
-            cards.town
-        ),
+        None => {
+            let _ = writeln!(
+                out,
+                "  No RECORDhub tenant is configured for {}. The town clerk handles the land records.",
+                cards.town
+            );
+        }
     }
-    println!();
+    out.push('\n');
 
-    println!("Zoning:");
+    out.push_str("Save files for report:\n");
+    out.push_str("Save the VGSI card as assessor-card.pdf\n");
+    out.push_str("Save the WWDocs project page as wwdocs-project.pdf; plan PDFs into plans/\n");
+    out.push_str("Print the RECORDhub index as deed-index.pdf\n");
+    out.push_str("Then rerun report with --assessor-pdf --permits-pdf --plans-dir --deed-pdf\n");
+    out.push('\n');
+
+    out.push_str("Zoning:\n");
     match (&cards.zoning_email, &cards.zoning_phone) {
         (Some(email), Some(phone)) => {
-            println!("  Email: {email}");
-            println!("  Phone: {phone}");
+            let _ = writeln!(out, "  Email: {email}");
+            let _ = writeln!(out, "  Phone: {phone}");
         }
-        _ => println!("  The town office handles zoning questions."),
+        _ => out.push_str("  The town office handles zoning questions.\n"),
     }
+    out
 }
 
 #[cfg(test)]
@@ -282,5 +314,37 @@ mod tests {
     fn the_vgsi_form_strips_leading_zeros_from_the_lot() {
         assert_eq!(vgsi_form("999-999-00011").as_deref(), Some("999/999 11"));
         assert_eq!(vgsi_form("999-999-10001").as_deref(), Some("999/999 10001"));
+    }
+
+    #[test]
+    fn killington_cards_print_the_portal_and_the_save_steps() {
+        let cards = build_cards(&parcel("KILLINGTON"), &[]);
+        let text = human_report(&cards);
+
+        assert_eq!(
+            cards.permit_portal_url.as_deref(),
+            Some("https://us.cloudpermit.com/killington-vt/")
+        );
+        assert!(text.contains("Town permit portal: https://us.cloudpermit.com/killington-vt/"));
+        assert!(text.contains("Save the VGSI card as assessor-card.pdf"));
+        assert!(
+            text.contains(
+                "Save the WWDocs project page as wwdocs-project.pdf; plan PDFs into plans/"
+            )
+        );
+        assert!(text.contains("Print the RECORDhub index as deed-index.pdf"));
+        assert!(text.contains(
+            "Then rerun report with --assessor-pdf --permits-pdf --plans-dir --deed-pdf"
+        ));
+    }
+
+    #[test]
+    fn a_town_without_a_portal_says_it_is_not_configured() {
+        let cards = build_cards(&parcel("BURLINGTON"), &[]);
+        let text = human_report(&cards);
+
+        assert!(cards.permit_portal_url.is_none());
+        assert!(text.contains("Town permit portal: not configured"));
+        assert!(!text.contains("us.cloudpermit.com"));
     }
 }

@@ -24,7 +24,10 @@ pub use offline::{
     load_offline_checklist, offline_report,
 };
 pub use report::{
-    ReportData, ReportGap, ReportPaths, SourceRow, slug_from_address, zip_from_address,
+    ASSESSOR_FILE, DEED_FILE, MANIFEST_FILE, MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks,
+    PreparedRecords, RecordContext, RecordRow, RecordSources, RecordStatus, RecordsReport,
+    ReportData, ReportGap, ReportPaths, SourceRow, prepare_records, slug_from_address,
+    zip_from_address,
 };
 pub use sources::doctor_full;
 pub use sources::fema::{FloodReport, GeoPoint, fema_query_url, parse_flood_body};
@@ -47,7 +50,8 @@ pub use town::permits::{
 };
 pub use town::tax::{TaxRates, annual_estimate, parse_rates};
 pub use town::{
-    TownConfig, TownHttp, TownRecord, TownSource, TownTransport, default_town_cache_dir,
+    DEED_SEARCH_URL, LAND_SURVEY_URL, PARCEL_VIEWER_URL, TownConfig, TownHttp, TownRecord,
+    TownSource, TownTransport, VGSI_SEARCH_URL, WWDOCS_SEARCH_URL, default_town_cache_dir,
     lookup_town, not_configured_gap, town_config,
 };
 pub use types::{

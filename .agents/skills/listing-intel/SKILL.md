@@ -119,6 +119,30 @@ build stack, and assemble the pack.
 
    The offline list then marks what was checked and what remains manual.
 
+   The person can also save the pages as PDFs. The three restricted hosts
+   (`gis.vgsi.com`, `anrweb.vt.gov`, `recordhub.cottsystems.com`) are never
+   fetched by this tool. A person opens them from the cards, saves the files,
+   and passes the saved paths. `report` copies those files into the pack:
+
+   ```sh
+   bin/listing-intel report --address "<address>" \
+     --assessor-pdf assessor-card.pdf \
+     --permits-pdf wwdocs-project.pdf \
+     --plans-dir plans/ \
+     --deed-pdf deed-index.pdf \
+     --out reports/
+   ```
+
+   - `--assessor-pdf FILE` copies to `records/assessor-card.pdf`.
+   - `--permits-pdf FILE` copies to `records/wwdocs-project.pdf`.
+   - `--plans-dir DIR` copies every PDF in the folder to `records/plans/`,
+     keeping the file names. A non-PDF is skipped and named as a gap.
+   - `--deed-pdf FILE` copies to `records/deed-index.pdf`.
+
+   The pack always writes `records/manifest.csv` with the columns
+   `record,file,source,url,retrieved_at,status`. A record that was not supplied
+   is a `missing` row with a save instruction, never an empty success.
+
 8. Assemble the full pack.
 
    ```sh
@@ -145,9 +169,34 @@ The report command writes four files into the output directory:
 - `data.json` — every structured block plus the gaps
 - `sources.csv` — `source,figure,url,retrieved_at`, one row per figure source
 
+It also writes the saved records folder:
+
+- `records/assessor-card.pdf`, `records/wwdocs-project.pdf`,
+  `records/deed-index.pdf`, and `records/plans/` — copied from the files the
+  person saved
+- `records/manifest.csv` — one row per record with status `present` or
+  `missing`
+
+The Markdown and HTML open with a ten-row deal sheet, then carry a Records
+section with the manifest table, the missing list, and the applicable links:
+Vermont Parcel Viewer, VGSI, WWDocs, RECORDhub, the town permit portal, and the
+Vermont Land Survey Library.
+
 Pass `--out DIR` to choose the directory. Without it the pack lands in
 `reports/<address-slug>/` under the current folder. Open `report.html` in a
 browser to read or print it.
+
+## Adding a town
+
+A town is a `[[towns]]` block in `crates/listing-intel-core/data/towns.toml`.
+To add an online permit portal, add one line:
+
+```toml
+permit_portal_url = "<portal URL>"
+```
+
+`cards` prints `Town permit portal: <portal URL>` and the report links it under
+Records. The field is optional; omit it when the town has no portal.
 
 ## Limits
 

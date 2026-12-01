@@ -7,6 +7,13 @@
 
 pub mod html;
 pub mod markdown;
+pub mod records;
+
+pub use records::{
+    ASSESSOR_FILE, DEED_FILE, MANIFEST_FILE, MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks,
+    PreparedRecords, RecordContext, RecordRow, RecordSources, RecordStatus, RecordsReport,
+    prepare_records,
+};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,6 +105,10 @@ pub struct ReportData {
     /// Notes under numbered checklist items: what was checked offline and what
     /// still needs a person. Keyed by item number.
     pub offline_notes: BTreeMap<u8, String>,
+    /// The saved-record manifest. `None` means no record staging ran; the
+    /// manifest then carries only its header.
+    #[serde(default)]
+    pub records: Option<RecordsReport>,
     pub gaps: Vec<ReportGap>,
 }
 
@@ -507,6 +518,53 @@ impl ReportData {
         rows
     }
 
+    /// The latest recorded deed with both a book and a page.
+    pub fn latest_deed_book_page(&self) -> Option<String> {
+        self.transfers
+            .iter()
+            .filter(|transfer| transfer.deed_book.is_some() && transfer.deed_page.is_some())
+            .max_by(|left, right| left.close_date.cmp(&right.close_date))
+            .map(|transfer| {
+                format!(
+                    "{}/{}",
+                    transfer.deed_book.as_deref().unwrap_or_default(),
+                    transfer.deed_page.as_deref().unwrap_or_default()
+                )
+            })
+    }
+
+    /// The links that apply to this parcel. VGSI and RECORDhub are present only
+    /// for a town with that tenant; the permit portal comes from the town config.
+    pub fn parcel_links(&self) -> ParcelLinks {
+        let town = self
+            .parcel
+            .as_ref()
+            .map(|parcel| parcel.town.as_str())
+            .or_else(|| self.town.as_ref().map(|town| town.town.as_str()))
+            .unwrap_or_default();
+        let span = self
+            .parcel
+            .as_ref()
+            .map(|parcel| parcel.span.as_str())
+            .unwrap_or_default();
+        let book_page = self.latest_deed_book_page().or_else(|| {
+            self.assessor
+                .as_ref()
+                .and_then(|card| card.book.clone().zip(card.page.clone()))
+                .map(|(book, page)| format!("{book}/{page}"))
+        });
+        ParcelLinks::for_town(town, span, book_page.as_deref())
+    }
+
+    /// Render `records/manifest.csv`. A data set with no staging writes the
+    /// header only.
+    pub fn records_manifest_csv(&self) -> Result<String> {
+        match &self.records {
+            Some(records) => records.manifest_csv_string(),
+            None => RecordsReport::default().manifest_csv_string(),
+        }
+    }
+
     /// Unique source locations, in first-seen order, for the Sources section.
     pub fn unique_sources(&self) -> Vec<SourceRow> {
         let mut seen = std::collections::HashSet::new();
@@ -556,9 +614,10 @@ impl ReportData {
         })
     }
 
-    /// Write all four files into `dir`.
+    /// Write all four files into `dir`, plus the records manifest.
     pub fn write(&self, dir: &Path) -> Result<ReportPaths> {
         std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir.join("records"))?;
         let markdown = dir.join("report.md");
         let html = dir.join("report.html");
         let json = dir.join("data.json");
@@ -572,6 +631,7 @@ impl ReportData {
                 .map_err(|error| Error::BadInput(error.to_string()))?,
         )?;
         std::fs::write(&sources, self.sources_csv_string()?)?;
+        std::fs::write(dir.join(MANIFEST_FILE), self.records_manifest_csv()?)?;
 
         Ok(ReportPaths {
             markdown,
@@ -660,6 +720,270 @@ pub(crate) fn trim_number(value: f64) -> String {
         format!("{}", value.round() as i64)
     } else {
         format!("{value:.2}")
+    }
+}
+
+/// A deal-sheet fact that is not in the pack. Never `0` or `not reported`.
+pub(crate) const NOT_IN_PACK: &str = "not in the pack";
+
+/// The ten deal-sheet rows as `[item, value, source]`.
+pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
+    vec![
+        deal_row("Address, SPAN, town", deal_address(data), "VCGI"),
+        deal_row("Owner, acreage", deal_owner(data), deal_owner_source(data)),
+        deal_row(
+            "Building: beds, baths, living area, year built",
+            deal_building(data),
+            "VGSI",
+        ),
+        deal_row(
+            "Assessed: current, prior, reappraisal delta",
+            deal_assessed(data),
+            "town grand list",
+        ),
+        deal_row(
+            "Annual tax: class estimate, rate, prior tax",
+            deal_tax(data),
+            "town grand list",
+        ),
+        deal_row(
+            "Last sale: date, price, deed book/page",
+            deal_last_sale(data),
+            "VCGI",
+        ),
+        deal_row("Flood: zone, SFHA yes/no", deal_flood(data), "FEMA"),
+        deal_row(
+            "Permits: none on file / permit numbers; plan count",
+            deal_permits(data),
+            "WWDocs",
+        ),
+        deal_row("Comps: count, median, range", deal_comps(data), "MLS CSV"),
+        deal_row(
+            "Records: present count, missing count",
+            deal_records(data),
+            "records",
+        ),
+    ]
+}
+
+fn deal_row(item: &str, value: impl Into<String>, source: &str) -> Vec<String> {
+    vec![item.to_string(), value.into(), source.to_string()]
+}
+
+fn deal_address(data: &ReportData) -> String {
+    match &data.parcel {
+        Some(parcel) => format!("{}; SPAN {}; {}", parcel.address, parcel.span, parcel.town),
+        None => NOT_IN_PACK.to_string(),
+    }
+}
+
+fn deal_owner(data: &ReportData) -> String {
+    let (owner, acres) = match (&data.town, &data.parcel) {
+        (Some(town), _) => (Some(town.current.owner.as_str()), town.current.acres),
+        (None, Some(parcel)) => (parcel.owner.as_deref(), parcel.acres),
+        (None, None) => (None, None),
+    };
+    if owner.is_none() && acres.is_none() {
+        return NOT_IN_PACK.to_string();
+    }
+    let owner = owner
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(NOT_IN_PACK);
+    let acres = acres
+        .map(trim_number)
+        .unwrap_or_else(|| NOT_IN_PACK.to_string());
+    format!("{owner}; {acres} ac")
+}
+
+fn deal_owner_source(data: &ReportData) -> &'static str {
+    if data.town.is_some() {
+        "town grand list"
+    } else {
+        "VCGI"
+    }
+}
+
+fn deal_building(data: &ReportData) -> String {
+    let Some(card) = &data.assessor else {
+        return NOT_IN_PACK.to_string();
+    };
+    let beds = card
+        .bedrooms
+        .map(|value| format!("{value} beds"))
+        .unwrap_or_else(|| NOT_IN_PACK.to_string());
+    let baths = match (card.baths_full, card.baths_half) {
+        (Some(full), Some(half)) => format!("{full} full / {half} half baths"),
+        (Some(full), None) => format!("{full} baths"),
+        (None, Some(half)) => format!("{half} half baths"),
+        (None, None) => NOT_IN_PACK.to_string(),
+    };
+    let area = card
+        .living_area_sqft
+        .map(|value| format!("{value} sqft"))
+        .unwrap_or_else(|| NOT_IN_PACK.to_string());
+    let year = card
+        .year_built
+        .map(|value| format!("built {value}"))
+        .unwrap_or_else(|| NOT_IN_PACK.to_string());
+    format!("{beds}; {baths}; {area}; {year}")
+}
+
+fn deal_assessed(data: &ReportData) -> String {
+    let Some(town) = &data.town else {
+        return NOT_IN_PACK.to_string();
+    };
+    let current = town
+        .current
+        .assessed
+        .map(|value| format!("current ${}", money(value)))
+        .unwrap_or_else(|| format!("current {NOT_IN_PACK}"));
+    let prior = town
+        .prior
+        .as_ref()
+        .and_then(|row| row.assessed)
+        .map(|value| format!("prior ${}", money(value)))
+        .unwrap_or_else(|| format!("prior {NOT_IN_PACK}"));
+    let delta = town
+        .assessed_delta_pct
+        .map(|value| format!("delta {value:+.1}%"))
+        .unwrap_or_else(|| format!("delta {NOT_IN_PACK}"));
+    format!("{current}; {prior}; {delta}")
+}
+
+fn deal_tax(data: &ReportData) -> String {
+    let Some(town) = &data.town else {
+        return NOT_IN_PACK.to_string();
+    };
+    let estimate = match town.class.as_str() {
+        "resident" => town.resident_estimate,
+        "nonresident" => town.nonresident_estimate,
+        _ => None,
+    };
+    let rate = match town.class.as_str() {
+        "resident" => Some(town.rates.resident),
+        "nonresident" => Some(town.rates.nonresident),
+        _ => None,
+    };
+    let estimate = estimate
+        .map(|value| {
+            format!(
+                "FY{} {} estimate {}",
+                town.rates.fy,
+                town.class,
+                money_float(Some(value))
+            )
+        })
+        .unwrap_or_else(|| format!("FY{} estimate {NOT_IN_PACK}", town.rates.fy));
+    let rate = rate
+        .map(|value| format!("rate {value:.4}"))
+        .unwrap_or_else(|| format!("rate {NOT_IN_PACK}"));
+    let prior_tax = town
+        .prior_tax
+        .map(|value| format!("prior tax {}", money_float(Some(value))))
+        .unwrap_or_else(|| format!("prior tax {NOT_IN_PACK}"));
+    format!("{estimate}; {rate}; {prior_tax}")
+}
+
+fn deal_last_sale(data: &ReportData) -> String {
+    let Some(transfer) = data
+        .transfers
+        .iter()
+        .max_by(|left, right| left.close_date.cmp(&right.close_date))
+    else {
+        return NOT_IN_PACK.to_string();
+    };
+    let date = transfer
+        .close_date
+        .clone()
+        .unwrap_or_else(|| NOT_IN_PACK.to_string());
+    let price = transfer
+        .price
+        .map(|value| format!("${}", money(value as i64)))
+        .unwrap_or_else(|| NOT_IN_PACK.to_string());
+    let deed = match (&transfer.deed_book, &transfer.deed_page) {
+        (Some(book), Some(page)) => format!("deed {book}/{page}"),
+        (Some(book), None) => format!("deed {book}"),
+        (None, Some(page)) => format!("deed page {page}"),
+        (None, None) => format!("deed {NOT_IN_PACK}"),
+    };
+    format!("{date}; {price}; {deed}")
+}
+
+fn deal_flood(data: &ReportData) -> String {
+    let Some(flood) = &data.flood else {
+        return NOT_IN_PACK.to_string();
+    };
+    if flood.gap.is_some() {
+        return NOT_IN_PACK.to_string();
+    }
+    let zone = flood
+        .zone_label()
+        .unwrap_or_else(|| NOT_IN_PACK.to_string());
+    let sfha = flood
+        .sfha
+        .map(|value| format!("SFHA {}", if value { "yes" } else { "no" }))
+        .unwrap_or_else(|| format!("SFHA {NOT_IN_PACK}"));
+    if zone == NOT_IN_PACK && sfha.ends_with(NOT_IN_PACK) {
+        return NOT_IN_PACK.to_string();
+    }
+    format!("{zone}; {sfha}")
+}
+
+fn deal_permits(data: &ReportData) -> String {
+    let Some(permits) = &data.permits else {
+        return NOT_IN_PACK.to_string();
+    };
+    let summary = match permits.status {
+        crate::town::permits::PermitStatus::NoneOnFile => "none on file".to_string(),
+        crate::town::permits::PermitStatus::Found => {
+            let ids = permits
+                .projects
+                .iter()
+                .map(|project| project.project_id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if ids.is_empty() {
+                "permit on file; number not reported".to_string()
+            } else {
+                format!("permit {ids}")
+            }
+        }
+    };
+    let plans: usize = permits
+        .projects
+        .iter()
+        .map(|project| project.documents_in("Approved Plans"))
+        .sum();
+    format!("{summary}; {plans} plans")
+}
+
+fn deal_comps(data: &ReportData) -> String {
+    let Some(comps) = &data.comps else {
+        return NOT_IN_PACK.to_string();
+    };
+    let count = format!("{} comps", comps.counts.kept);
+    let median = comps
+        .stats
+        .median_price
+        .map(|value| format!("median {}", money_float(Some(value))))
+        .unwrap_or_else(|| format!("median {NOT_IN_PACK}"));
+    let range = match (comps.stats.min_price, comps.stats.max_price) {
+        (Some(min), Some(max)) => {
+            format!("range ${} to ${}", money(min as i64), money(max as i64))
+        }
+        _ => format!("range {NOT_IN_PACK}"),
+    };
+    format!("{count}; {median}; {range}")
+}
+
+fn deal_records(data: &ReportData) -> String {
+    match &data.records {
+        Some(records) => format!(
+            "{} present; {} missing",
+            records.present_count(),
+            records.missing_count()
+        ),
+        None => NOT_IN_PACK.to_string(),
     }
 }
 
@@ -773,6 +1097,52 @@ mod tests {
         )
     }
 
+    fn records_report() -> RecordsReport {
+        RecordsReport {
+            rows: vec![
+                RecordRow {
+                    record: "Assessor card".to_string(),
+                    file: ASSESSOR_FILE.to_string(),
+                    source: "VGSI".to_string(),
+                    url: crate::town::VGSI_SEARCH_URL.to_string(),
+                    retrieved_at: "2026-11-30".to_string(),
+                    status: RecordStatus::Present,
+                },
+                RecordRow {
+                    record: "WWDocs project".to_string(),
+                    file: String::new(),
+                    source: "WWDocs".to_string(),
+                    url: crate::town::WWDOCS_SEARCH_URL.to_string(),
+                    retrieved_at: "2026-11-30".to_string(),
+                    status: RecordStatus::Missing,
+                },
+                RecordRow {
+                    record: "Deed index".to_string(),
+                    file: DEED_FILE.to_string(),
+                    source: "RECORDhub".to_string(),
+                    url: crate::town::DEED_SEARCH_URL.to_string(),
+                    retrieved_at: "2026-11-30".to_string(),
+                    status: RecordStatus::Present,
+                },
+                RecordRow {
+                    record: "Plan".to_string(),
+                    file: "records/plans/ww-9-9999-plan.pdf".to_string(),
+                    source: "WWDocs plans".to_string(),
+                    url: crate::town::WWDOCS_SEARCH_URL.to_string(),
+                    retrieved_at: "2026-11-30".to_string(),
+                    status: RecordStatus::Present,
+                },
+            ],
+            missing: vec![MissingRecord {
+                record: "WWDocs project".to_string(),
+                instruction:
+                    "save the WWDocs project page as wwdocs-project.pdf and pass --permits-pdf"
+                        .to_string(),
+            }],
+            plans_dir_supplied: true,
+        }
+    }
+
     fn data() -> ReportData {
         ReportData {
             address: "1 Test Road, Killington, VT 05751".to_string(),
@@ -798,6 +1168,7 @@ mod tests {
             flood: Some(flood()),
             offline: Some(offline_report("1 Test Road, Killington, VT 05751").expect("offline")),
             offline_notes: std::collections::BTreeMap::new(),
+            records: Some(records_report()),
             gaps: Vec::new(),
         }
     }
@@ -1192,5 +1563,144 @@ mod tests {
 
         assert_eq!(keys, ["name", "description"]);
         assert!(!text.contains("/Users/"));
+    }
+
+    fn report_temp_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "listing-intel-report-test-{}-{test}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_deal_sheet_is_the_first_section() {
+        let text = markdown::render(&data());
+        let deal = text.find("## Deal sheet").expect("deal sheet");
+        let subject = text.find("## Subject").expect("subject");
+
+        assert!(deal < subject, "the deal sheet is not first");
+        assert!(
+            !text[..deal].contains("## "),
+            "a section precedes the deal sheet"
+        );
+        assert!(text.contains("| Item | Value | Source |"));
+    }
+
+    #[test]
+    fn the_deal_sheet_has_ten_sourced_rows() {
+        let rows = deal_sheet_rows(&data());
+
+        assert_eq!(rows.len(), 10);
+        assert!(rows.iter().all(|row| row.len() == 3));
+        let sources: Vec<&str> = rows.iter().map(|row| row[2].as_str()).collect();
+        assert_eq!(
+            sources,
+            [
+                "VCGI",
+                "VCGI",
+                "VGSI",
+                "town grand list",
+                "town grand list",
+                "VCGI",
+                "FEMA",
+                "WWDocs",
+                "MLS CSV",
+                "records",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_deal_sheet_fact_reads_not_in_the_pack() {
+        let mut empty = data();
+        empty.parcel = None;
+        empty.town = None;
+        empty.assessor = None;
+        empty.permits = None;
+        empty.comps = None;
+        empty.flood = None;
+        empty.records = None;
+        empty.transfers.clear();
+
+        for row in deal_sheet_rows(&empty) {
+            assert_eq!(
+                row[1], NOT_IN_PACK,
+                "row {} filled a gap with {}",
+                row[0], row[1]
+            );
+        }
+    }
+
+    #[test]
+    fn records_follow_permits_and_name_the_links() {
+        let text = markdown::render(&data());
+        let permits = text.find("## Permits and plans").expect("permits");
+        let records = text.find("## Records").expect("records");
+        let comps = text.find("## Comps").expect("comps");
+
+        assert!(permits < records && records < comps);
+        assert!(
+            text.contains("[Vermont Parcel Viewer](https://maps.vcgi.vermont.gov/parcelviewer)")
+        );
+        assert!(text.contains(
+            "[VGSI card](https://gis.vgsi.com/KillingtonVT/Search.aspx) — Mblu 999/999 10001."
+        ));
+        assert!(text.contains(
+            "[WWDocs](https://anrweb.vt.gov/DEC/WWDocs/Default.aspx) — SPAN 999-999-10001."
+        ));
+        assert!(text.contains("[RECORDhub](https://recordhub.cottsystems.com/KillngtonVT/Portal/SearchSites/Home?OrganizationId=178) — Book/page 100/1."));
+        assert!(text.contains("[Town permit portal](https://us.cloudpermit.com/killington-vt/)."));
+        assert!(text.contains(
+            "[Vermont Land Survey Library](https://landsurvey.vermont.gov/) — search the town and address for recorded surveys."
+        ));
+        assert!(text.contains(
+            "**Missing:** WWDocs project — save the WWDocs project page as wwdocs-project.pdf and pass --permits-pdf."
+        ));
+        assert!(text.contains("Folder: `records/`. Manifest: `records/manifest.csv`."));
+    }
+
+    #[test]
+    fn html_records_links_are_anchors() {
+        let text = html::render(&data());
+
+        assert!(text.contains(
+            "<a href=\"https://maps.vcgi.vermont.gov/parcelviewer\">Vermont Parcel Viewer</a>"
+        ));
+        assert!(text.contains(
+            "<a href=\"https://us.cloudpermit.com/killington-vt/\">Town permit portal</a>"
+        ));
+        assert!(
+            text.contains(
+                "<a href=\"https://gis.vgsi.com/KillingtonVT/Search.aspx\">VGSI card</a>"
+            )
+        );
+        assert!(text.contains("<h2>Records</h2>"));
+        assert!(text.contains("<strong>Missing:</strong>"));
+    }
+
+    #[test]
+    fn write_always_stages_the_records_folder_and_manifest() {
+        let dir = report_temp_dir("write");
+        let mut empty = data();
+        empty.records = None;
+
+        let paths = empty.write(&dir).expect("write");
+
+        assert!(paths.markdown.exists());
+        assert!(dir.join("records").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(MANIFEST_FILE)).expect("manifest"),
+            "record,file,source,url,retrieved_at,status\n"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_pack_never_prints_an_absolute_source_path() {
+        assert!(!markdown::render(&data()).contains("/Users/"));
+        assert!(!html::render(&data()).contains("/Users/"));
     }
 }

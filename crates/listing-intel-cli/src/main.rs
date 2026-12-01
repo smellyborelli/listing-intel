@@ -12,6 +12,7 @@ mod commands;
 use commands::build::BuildArgs;
 use commands::cards::CardsArgs;
 use commands::comps::CompsArgs;
+use commands::fixtures_dir;
 use commands::market::MarketArgs;
 use commands::offline::OfflineArgs;
 use commands::report::ReportArgs;
@@ -21,11 +22,16 @@ use commands::town::TownArgs;
 #[derive(Debug, Parser)]
 #[command(name = "listing-intel", version, about)]
 struct Cli {
+    /// Use bundled VCGI fixtures and skip network sources.
+    #[arg(long, global = true)]
+    offline: bool,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
+// The report variant carries the most flags; the enum is built once at startup.
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Resolve an address to a parcel and its recorded transfers.
     Parcel {
@@ -35,8 +41,6 @@ enum Command {
         town: Option<String>,
         #[arg(long)]
         json: bool,
-        #[arg(long)]
-        offline: bool,
     },
     /// Look up one year of Vermont PTT archive records for a SPAN.
     Ptt {
@@ -153,6 +157,18 @@ enum Command {
         /// RECORDhub index rows copied into a TSV or CSV.
         #[arg(long)]
         deed_paste: Option<PathBuf>,
+        /// Saved VGSI property card PDF copied into records/.
+        #[arg(long)]
+        assessor_pdf: Option<PathBuf>,
+        /// Saved WWDocs project page PDF copied into records/.
+        #[arg(long)]
+        permits_pdf: Option<PathBuf>,
+        /// Folder of plan PDFs downloaded from WWDocs, copied into records/plans/.
+        #[arg(long)]
+        plans_dir: Option<PathBuf>,
+        /// Saved RECORDhub index PDF copied into records/.
+        #[arg(long)]
+        deed_pdf: Option<PathBuf>,
         /// Skip the town grand list and tax record.
         #[arg(long)]
         no_town: bool,
@@ -182,12 +198,12 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let offline = cli.offline;
     match cli.command {
         Command::Parcel {
             address,
             town,
             json,
-            offline,
         } => run_parcel(&address, town.as_deref(), json, offline),
         Command::Ptt {
             span,
@@ -257,6 +273,10 @@ fn run(cli: Cli) -> Result<()> {
             assessor_paste,
             permits_paste,
             deed_paste,
+            assessor_pdf,
+            permits_pdf,
+            plans_dir,
+            deed_pdf,
             no_town,
             out,
             json,
@@ -272,9 +292,14 @@ fn run(cli: Cli) -> Result<()> {
             assessor_paste,
             permits_paste,
             deed_paste,
+            assessor_pdf,
+            permits_pdf,
+            plans_dir,
+            deed_pdf,
             no_town,
             out,
             json,
+            offline,
         }),
         Command::Doctor { full } => run_doctor(full),
     }
@@ -349,12 +374,6 @@ fn run_parcel(address: &str, town: Option<&str>, json: bool, offline: bool) -> R
         print_human(&report);
     }
     Ok(())
-}
-
-fn fixtures_dir() -> PathBuf {
-    std::env::var_os("LISTING_INTEL_FIXTURES")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("fixtures/vcgi"))
 }
 
 fn print_human(report: &ParcelReport) {

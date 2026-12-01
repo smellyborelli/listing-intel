@@ -46,9 +46,25 @@ xattr -d com.apple.quarantine bin/listing-intel
 | `listing-intel report --assessor-paste FILE` | Attach a saved VGSI assessor parcel page to the pack |
 | `listing-intel report --permits-paste FILE` | Attach a saved VTDEC WWDocs results or project page |
 | `listing-intel report --deed-paste FILE` | Attach RECORDhub deed index rows copied into a TSV or CSV |
+| `listing-intel report --assessor-pdf FILE` | Copy a saved VGSI card to `records/assessor-card.pdf` |
+| `listing-intel report --permits-pdf FILE` | Copy a saved WWDocs project page to `records/wwdocs-project.pdf` |
+| `listing-intel report --plans-dir DIR` | Copy every PDF in the folder to `records/plans/` |
+| `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed-index.pdf` |
 | `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
 
 The report also takes `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out`, it writes to `reports/<address-slug>/`.
+
+The four PDF flags copy files a person already saved. The tool never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`. Every pack writes `records/manifest.csv` with the columns `record,file,source,url,retrieved_at,status`; an unsupplied record is a `missing` row with a save instruction. The Markdown and HTML open with a ten-row deal sheet and carry a Records section with the manifest table and the applicable parcel, permit, deed, and survey links.
+
+## Adding a town
+
+A town is a `[[towns]]` block in `crates/listing-intel-core/data/towns.toml`. An online permit portal is one optional line:
+
+```toml
+permit_portal_url = "<portal URL>"
+```
+
+`cards` prints it and the report links it under Records. Omit the line when the town has no portal.
 
 ## Free data rule
 
