@@ -35,8 +35,9 @@ pub use report::{
     MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks, PreparedRecords, RECORDS_DIR,
     ROAD_CLASS_FILE, RecordCategory, RecordContext, RecordRow, RecordSources, RecordStatus,
     RecordsReport, ReportData, ReportGap, ReportPaths, SITE_PLAN_FILE, SURVEY_FILE, SourceRow,
-    TAX_BILL_FILE, TAX_WARRANT_FILE, UTILITIES_FILE, WELL_LOG_FILE, ZONING_FILE, prepare_records,
-    slug_from_address, supplied_canonical, zip_from_address,
+    TAX_BILL_FILE, TAX_WARRANT_FILE, TOWN_TEXT_DIR, TownText, UTILITIES_FILE, WELL_LOG_FILE,
+    ZONING_FILE, collect_town_text, prepare_records, slug_from_address, supplied_canonical,
+    zip_from_address,
 };
 pub use sources::doctor_full;
 pub use sources::fema::{FloodReport, GeoPoint, fema_query_url, parse_flood_body};

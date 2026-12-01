@@ -9,7 +9,7 @@ use listing_intel_core::{
     HttpTransport, MarketReport, PERMITS_FILE, ParcelLinks, PermitQuery, PermitReport,
     PermitStatus, RecordContext, RecordSources, RentalCsvSource, RentalsOptions, ReportData,
     ReportGap, Result, SURVEY_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE, ZONING_FILE,
-    analyze, analyze_rentals, build_stack, canonical_zip_url, default_cache_dir,
+    analyze, analyze_rentals, build_stack, canonical_zip_url, collect_town_text, default_cache_dir,
     default_town_cache_dir, lookup_town, not_configured_gap, offline_report, parse_assessor_card,
     parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today, slug_from_address,
     supplied_canonical, town_config, transfers_for_span, zip_from_address,
@@ -504,6 +504,16 @@ pub fn run(args: ReportArgs) -> Result<()> {
     gaps.extend(prepared_records.gaps);
     let records = Some(prepared_records.report);
 
+    let town_owner = town
+        .as_ref()
+        .map(|record| record.current.owner.as_str())
+        .or_else(|| parcel.as_ref().and_then(|parcel| parcel.owner.as_deref()));
+    let town_address = parcel
+        .as_ref()
+        .map(|parcel| parcel.address.as_str())
+        .unwrap_or(address.as_str());
+    let town_text = collect_town_text(&out, town_owner, Some(town_address));
+
     let supplied = supplied_canonical(&out);
     let offline_notes = build_offline_notes(
         &town_name,
@@ -541,6 +551,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
         offline,
         offline_notes,
         records,
+        town_text,
         gaps,
     };
 

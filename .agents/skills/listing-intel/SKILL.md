@@ -236,6 +236,8 @@ Text extraction uses `bin/listing-intel-ocr`. If the helper is missing, the
 pack keeps the file, names one Records gap, and indexes the document without
 text. Pass `--no-ocr` to skip extraction. The tool does not parse the town or
 the text. Scanned warrants and PDFs become `records/<category>/text/*.txt`.
+The report shows the lines that match the owner or address, and the full text
+stays in `records/town/text/`.
 
 - `assessor/` — the VGSI card.
 - `permits/` — the WWDocs project page, and `plans/` for approved plans.

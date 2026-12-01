@@ -134,7 +134,7 @@ Each text file adds a manifest row with source `text extract`, and the Records
 section adds `Text extracts: N files`. A scanned tax warrant or a town PDF
 becomes text this way. Pass `--no-ocr` to skip extraction. If
 `bin/listing-intel-ocr` is missing, the pack keeps the file and names one gap.
-The tool does not parse the town from the text. The text is the record.
+The tool does not parse the town from the text. The text is the record. The report shows the lines that match the owner or address, and the full text stays in `records/town/text/`.
 
 Use `--records-dir DIR` to copy one folder of saved files. The walk is recursive. The organizer reads each filename; case, spaces, and underscores do not matter. A top-level subfolder named for a category wins the category. A recognized filename sets the canonical record. One file becomes `records/<category>/<record>.<ext>`. Several files for one record keep their original names in `records/<category>/<record>/`. A file at the top level goes to `other/`. An unknown top-level subfolder goes to `other/<folder>/`. The tool copies only regular files, skips symlinks, and names an unreadable entry as a gap.
 

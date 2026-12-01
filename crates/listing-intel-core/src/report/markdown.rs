@@ -29,6 +29,7 @@ pub fn render(data: &ReportData) -> String {
     section_subject(&mut out, data, data.parcel_retrieved_at.as_deref());
     section_reappraisal(&mut out, data);
     section_town(&mut out, data);
+    section_town_text(&mut out, data);
     section_assessor(&mut out, data);
     section_sales(&mut out, data);
     section_deed(&mut out, data);
@@ -329,6 +330,30 @@ fn section_town(out: &mut String, data: &ReportData) {
         out.push('\n');
     }
     gaps_for(out, data, "Town assessment and tax");
+}
+
+fn section_town_text(out: &mut String, data: &ReportData) {
+    if data.town_text.is_empty() {
+        return;
+    }
+    out.push_str("## Town documents (text)\n\n");
+    for document in &data.town_text {
+        let _ = writeln!(out, "### {}\n", document.label);
+        out.push_str("```text\n");
+        out.push_str(&document.excerpt);
+        out.push_str("\n```\n\n");
+        let _ = writeln!(
+            out,
+            "Full text: {} ({} lines, {})\n",
+            document.file,
+            document.lines,
+            if document.matched {
+                "matched"
+            } else {
+                "no match"
+            }
+        );
+    }
 }
 
 fn town_rows(town: &crate::town::TownRecord, generated_at: &str) -> Vec<Vec<String>> {

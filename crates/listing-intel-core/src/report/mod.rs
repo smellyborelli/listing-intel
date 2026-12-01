@@ -9,6 +9,7 @@ pub mod html;
 pub mod links;
 pub mod markdown;
 pub mod records;
+pub mod town_text;
 
 pub use links::ParcelLinks;
 pub use records::{
@@ -18,6 +19,7 @@ pub use records::{
     SITE_PLAN_FILE, SURVEY_FILE, TAX_BILL_FILE, TAX_WARRANT_FILE, UTILITIES_FILE, WELL_LOG_FILE,
     ZONING_FILE, prepare_records, supplied_canonical,
 };
+pub use town_text::{TOWN_TEXT_DIR, TownText, collect_town_text};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -117,6 +119,9 @@ pub struct ReportData {
     /// manifest then carries only its header.
     #[serde(default)]
     pub records: Option<RecordsReport>,
+    /// Selected lines from the town text files.
+    #[serde(default)]
+    pub town_text: Vec<TownText>,
     pub gaps: Vec<ReportGap>,
 }
 
@@ -1315,6 +1320,7 @@ mod tests {
             offline: Some(offline_report("1 Test Road, Killington, VT 05751").expect("offline")),
             offline_notes: std::collections::BTreeMap::new(),
             records: Some(records_report()),
+            town_text: Vec::new(),
             gaps: Vec::new(),
         }
     }
@@ -1978,5 +1984,83 @@ mod tests {
         let markdown = std::fs::read_to_string(&paths.markdown).expect("markdown");
         assert!(markdown.contains("no parcel matched for 1 Test Road"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn town_text() -> TownText {
+        TownText {
+            label: "Grand list".to_string(),
+            file: "records/town/text/grand-list.txt".to_string(),
+            excerpt: "SMITH JOHN 1 TEST ROAD 250000".to_string(),
+            matched: true,
+            lines: 4,
+        }
+    }
+
+    #[test]
+    fn the_town_text_section_renders_between_town_and_assessor() {
+        let mut data = data();
+        data.town = Some(town_record());
+        data.town_text = vec![town_text()];
+
+        let markdown = markdown::render(&data);
+
+        let town = markdown
+            .find("## Town assessment and tax")
+            .expect("town section");
+        let documents = markdown
+            .find("## Town documents (text)")
+            .expect("town documents section");
+        let assessor = markdown.find("## Assessor card").expect("assessor section");
+        assert!(town < documents && documents < assessor);
+        assert!(markdown.contains("### Grand list"));
+        assert!(markdown.contains("```text\nSMITH JOHN 1 TEST ROAD 250000\n```"));
+        assert!(
+            markdown.contains("Full text: records/town/text/grand-list.txt (4 lines, matched)")
+        );
+    }
+
+    #[test]
+    fn html_escapes_the_town_excerpt() {
+        let mut data = data();
+        data.town_text = vec![TownText {
+            label: "Town document note".to_string(),
+            file: "records/town/text/note.txt".to_string(),
+            excerpt: "<script>alert(\"x\") & 'y'</script>".to_string(),
+            matched: false,
+            lines: 2,
+        }];
+
+        let html = html::render(&data);
+
+        assert!(!html.contains("<script>alert"));
+        assert!(
+            html.contains("&lt;script&gt;alert(&quot;x&quot;) &amp; &#39;y&#39;&lt;/script&gt;")
+        );
+        assert!(html.contains("<h3>Town document note</h3>"));
+        assert!(html.contains("<pre>"));
+        assert!(html.contains("Full text: records/town/text/note.txt (2 lines, no match)"));
+    }
+
+    #[test]
+    fn no_town_text_omits_the_section() {
+        assert!(!markdown::render(&data()).contains("## Town documents (text)"));
+        assert!(!html::render(&data()).contains("Town documents (text)"));
+    }
+
+    #[test]
+    fn json_carries_the_town_text() {
+        let mut data = data();
+        data.town_text = vec![town_text()];
+
+        let value: serde_json::Value =
+            serde_json::from_str(&data.to_json_pretty().expect("json")).expect("parse");
+
+        assert_eq!(value["town_text"][0]["label"], "Grand list");
+        assert_eq!(
+            value["town_text"][0]["file"],
+            "records/town/text/grand-list.txt"
+        );
+        assert_eq!(value["town_text"][0]["matched"], true);
+        assert_eq!(value["town_text"][0]["lines"], 4);
     }
 }

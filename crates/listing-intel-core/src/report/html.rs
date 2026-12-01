@@ -37,6 +37,8 @@ pub fn render(data: &ReportData) -> String {
          th { background: #eee; font-weight: 600; }\n\
          .meta { color: #333; }\n\
          .gap { border-left: 3px solid #777; padding-left: 0.75rem; color: #333; }\n\
+         pre { background: #f5f5f5; border: 1px solid #ddd; padding: 0.5rem; overflow-x: auto;\n\
+         font-size: 0.8rem; white-space: pre-wrap; }\n\
          @media print { body { margin: 0; max-width: none; } h2 { break-after: avoid; } table { break-inside: auto; } tr { break-inside: avoid; } }\n",
     );
     out.push_str("</style>\n</head>\n<body>\n");
@@ -62,6 +64,7 @@ pub fn render(data: &ReportData) -> String {
     section_subject(&mut out, data);
     section_reappraisal(&mut out, data);
     section_town(&mut out, data);
+    section_town_text(&mut out, data);
     section_assessor(&mut out, data);
     section_sales(&mut out, data);
     section_deed(&mut out, data);
@@ -391,6 +394,28 @@ fn section_town(out: &mut String, data: &ReportData) {
         out.push_str("</ul>\n</div>\n");
     }
     gaps_for(out, data, "Town assessment and tax");
+}
+
+fn section_town_text(out: &mut String, data: &ReportData) {
+    if data.town_text.is_empty() {
+        return;
+    }
+    out.push_str("<h2>Town documents (text)</h2>\n");
+    for document in &data.town_text {
+        let _ = writeln!(out, "<h3>{}</h3>", esc(&document.label));
+        let _ = writeln!(out, "<pre>{}</pre>", esc(&document.excerpt));
+        let _ = writeln!(
+            out,
+            "<p class=\"meta\">Full text: {} ({} lines, {})</p>",
+            esc(&document.file),
+            document.lines,
+            if document.matched {
+                "matched"
+            } else {
+                "no match"
+            }
+        );
+    }
 }
 
 fn town_rows(town: &crate::town::TownRecord, generated_at: &str) -> Vec<Vec<String>> {
