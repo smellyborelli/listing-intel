@@ -1,0 +1,180 @@
+# Planning ranges, not bids.
+# Source: local build-cost research notes,
+# retrieved 2026-10-02. Dollars at the reference size unless the field says
+# per square foot. Every line carries its own basis and retrieval date.
+
+reference_sqft = 1100
+retrieved_at = "2026-10-02"
+reference_note = "Modest 2BR, local contractor. Published planning ranges, not bids. Small square footage runs toward the upper half of each band."
+
+[tiers.builder_grade]
+low = 225
+high = 325
+basis = "Standard / builder-grade turnkey, Vermont published 2025-2026 ($225-325/sqft)."
+retrieved_at = "2026-10-02"
+
+[tiers.production]
+low = 275
+high = 350
+basis = "Production builder turnkey, Vermont published 2025-2026 ($275-350/sqft)."
+retrieved_at = "2026-10-02"
+
+[tiers.custom]
+low = 250
+high = 400
+basis = "Custom mid-range: statewide $250-400/sqft; Chittenden County $350-500/sqft."
+retrieved_at = "2026-10-02"
+
+[tiers.central_vt_timber]
+low = 375
+high = 500
+basis = "Central Vermont builder actuals, e.g. timber frame ($375-500/sqft)."
+retrieved_at = "2026-10-02"
+
+[tiers.modular]
+low = 100
+high = 200
+basis = "Modular turnkey, before site and foundation extras ($100-200/sqft)."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Site prep and excavation"
+low = 10000
+high = 40000
+basis = "Moderate slope with an existing drive assumed; ledge $15-60 per cubic yard if hit."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Foundation, slab, frost-detailed"
+low = 10000
+high = 30000
+basis = "Slab, frost-detailed; crawl space runs higher. Concrete $186/yd Vermont average (+13% vs national)."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Framing"
+low = 45000
+high = 75000
+basis = "Platform framing at 1,100 sqft; labor and material."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Roofing"
+low = 8000
+high = 18000
+basis = "Asphalt shingle class; modest pitch."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Siding"
+low = 8000
+high = 25000
+basis = "Vinyl through fiber cement range."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Windows and doors"
+low = 7000
+high = 16000
+basis = "Builder-grade through mid-range units."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Electrical"
+low = 12000
+high = 20000
+basis = "Service, rough-in, and fixtures."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Plumbing"
+low = 12000
+high = 22000
+basis = "Rough-in and fixtures; excludes well and septic."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "HVAC, cold-climate mini-splits plus backup"
+low = 7000
+high = 16000
+basis = "Cold-climate mini-splits plus backup; rebates $500-2,000 per unit not applied."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Insulation and drywall, RBES envelope"
+low = 12000
+high = 28000
+basis = "RBES envelope: R-21+5ci walls / R-49 ceiling class."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Kitchen"
+low = 17000
+high = 40000
+basis = "Modest through mid-range; Vermont average remodel $40k."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Bath"
+low = 7000
+high = 25000
+basis = "One full bath, modest through mid-range."
+retrieved_at = "2026-10-02"
+
+[[components]]
+item = "Flooring, trim, paint, appliances"
+low = 18000
+high = 35000
+basis = "Flooring, trim, paint, and appliances."
+retrieved_at = "2026-10-02"
+
+[[site_items]]
+item = "Mound septic (engineered)"
+low = 30000
+high = 45000
+basis = "Engineered mound system; planning band. Tails $20k soft / $55k+ if ledge or sand haul."
+retrieved_at = "2026-10-02"
+
+[[site_items]]
+item = "Water test"
+low = 185
+high = 300
+basis = "Laboratory packages for the permit condition list; an existing well is assumed."
+retrieved_at = "2026-10-02"
+
+[[site_items]]
+item = "State wastewater fee"
+low = 306
+high = 306
+basis = "State wastewater fee; amendments $150."
+retrieved_at = "2026-10-02"
+
+[[optional_site]]
+item = "Well"
+flag = "well"
+low = 12000
+high = 25000
+basis = "New well only where an existing well is not usable; the parcel's well is assumed good."
+retrieved_at = "2026-10-02"
+
+[[optional_site]]
+item = "Power service upgrade"
+flag = "power"
+low = 0
+high = 5000
+basis = "Service already at the building; upgrade likely minor. GMP prices by design; a long service run can reach $42k."
+retrieved_at = "2026-10-02"
+
+[wages]
+area = "Vermont"
+period = "May 2025"
+statistic = "mean hourly wage"
+source = "BLS Occupational Employment and Wage Statistics (OEWS)"
+source_url = "https://www.bls.gov/oes/current/oes_vt.htm"
+retrieved_at = "2026-10-02"
+note = "Labor anchors only. Do not read these as a bid or compute payroll from them."
+
+[wages.rates]
+carpenter = 29.81
+electrician = 35.27
+plumber = 33.16

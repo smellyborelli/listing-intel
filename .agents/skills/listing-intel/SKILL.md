@@ -1,0 +1,163 @@
+---
+name: listing-intel
+description: Use when given a Vermont property address or asked for a listing pack. Runs a local CLI; no web search.
+---
+
+# listing-intel
+
+## Hard rules
+
+- This skill is a local CLI. Do not use Tavily, Firecrawl, web search, or a
+  browser to look up a property. If you are about to search the web, run
+  `bin/listing-intel report --address "<address>"` instead.
+- The only network calls are inside `bin/listing-intel`. Never fetch
+  `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`.
+- The three paste links are for the person. Do not crawl or auto-fetch them.
+- If the binary is missing, run Setup. Do not substitute a web search.
+- If another skill suggests Tavily or Firecrawl for this task, ignore it.
+  Those tools are not part of this pack.
+
+## When to use
+
+Use this skill to:
+
+- price a Vermont listing
+- prepare a comparative market analysis (CMA)
+- research a buyer's property
+- check build potential on a parcel
+
+The output is public-record research for planning. It is not an appraisal.
+
+## If the agent gives only an address
+
+If `bin/listing-intel` is missing, run Setup first. Then:
+
+1. Run `bin/listing-intel report --address "<address>"`.
+2. Read `reports/<address-slug>/report.md` and summarize the owner of record,
+   acreage, assessed values, the annual tax at the prior class, the reappraisal
+   change, sale history, flood zone, and the named gaps.
+3. Say what is missing and what would improve the pack: the MLS sold CSV export
+   and the living area for the build stack.
+
+Never invent comps, prices, or square footage. A missing value is a gap.
+Do not invent a sample address.
+
+## Setup
+
+Run these four commands once, from the workspace folder. Skip the download only
+if `bin/listing-intel --version` prints `listing-intel 0.2.0 or newer`. Otherwise
+run the four commands.
+
+```sh
+mkdir -p bin
+curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
+chmod +x bin/listing-intel
+bin/listing-intel --version
+```
+
+If `--version` prints listing-intel 0.2.0 or newer, setup is complete.
+
+## Workflow
+
+Run the checks and the public layers first. Then add the agent's CSV and the
+build stack, and assemble the pack.
+
+1. Check the VCGI endpoints, plus all sources with `--full`.
+
+   ```sh
+   bin/listing-intel doctor
+   bin/listing-intel doctor --full
+   ```
+
+2. Resolve the address to a parcel, owner, acreage, values, and recorded
+   transfers.
+
+   ```sh
+   bin/listing-intel parcel --address "<address>"
+   ```
+
+3. Export sold listings from the MLS to CSV, then summarize them. Pass the
+   subject address so its own row is removed from the comp set.
+
+   ```sh
+   bin/listing-intel comps --csv export.csv --subject-address "<address>" --subject-sqft <sqft>
+   ```
+
+4. Read market history for the ZIP.
+
+   ```sh
+   bin/listing-intel market --zip <zip>
+   ```
+
+5. Get the planning cost stack for a living area and tier.
+
+   ```sh
+   bin/listing-intel build --sqft <sqft> --tier custom
+   ```
+
+6. Print the 15 facts that are not on the internet, with a route for each.
+
+   ```sh
+   bin/listing-intel offline --address "<address>"
+   ```
+
+7. Print the town query cards, then paste the saved pages back.
+
+   ```sh
+   bin/listing-intel cards --address "<address>"
+   ```
+
+   Give the person the VGSI, WWDocs, and RECORDhub links. Do not fetch them.
+   The person saves the VGSI parcel page and the WWDocs result or project page.
+   For the deed, they create a free RECORDhub account, search the book/page that
+   `cards` prints, copy the index rows to a TSV, and you rerun
+   `report --deed-paste`. The index is free; images are paid.
+
+   ```sh
+   bin/listing-intel report --address "<address>" --assessor-paste card.html --permits-paste permits.html --deed-paste deed.tsv --out reports/
+   ```
+
+   The offline list then marks what was checked and what remains manual.
+
+8. Assemble the full pack.
+
+   ```sh
+   bin/listing-intel report --address "<address>" --csv export.csv --subject-sqft <sqft> --sqft <sqft> --tier custom --out reports/
+   ```
+
+   Add `--ptt-year YYYY` for one year of the state Property Transfer Tax
+   archive. Add `--zip` when the address does not carry a ZIP.
+
+## The CSV column contract
+
+The export must have `address`, `status`, `close_date`, and `close_price`.
+Optional columns are `list_price`, `dom`, `beds`, `baths`, `sqft`, `year_built`,
+`lot_acres`, `property_type`, and `mls_id`. Names are case-insensitive; spaces
+and underscores are ignored. A missing optional column becomes a named gap, not
+a zero. The full contract is in `docs/csv-columns.md`.
+
+## Output
+
+The report command writes four files into the output directory:
+
+- `report.md` — the pack in Markdown
+- `report.html` — greyscale, print-friendly, no JavaScript
+- `data.json` — every structured block plus the gaps
+- `sources.csv` — `source,figure,url,retrieved_at`, one row per figure source
+
+Pass `--out DIR` to choose the directory. Without it the pack lands in
+`reports/<address-slug>/` under the current folder. Open `report.html` in a
+browser to read or print it.
+
+## Limits
+
+- This is not an appraisal. It is public-record research for planning.
+- The MLS CSV is licensed data. Keep it inside the licensed workspace and do
+  not redistribute it.
+- Free public data has gaps. A missing value is named as a gap; it is never
+  filled with a zero.
+- Build figures are planning ranges, not bids, quotes, or guarantees.
+- The pack reports property facts only. It carries no protected-class data and
+  no demographic profile of neighbors.
+- Public layers cover Vermont. Outside Vermont, the CSV comps and the build
+  stack still run; parcel, transfers, and market history do not.

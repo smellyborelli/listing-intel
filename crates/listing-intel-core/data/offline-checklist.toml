@@ -1,0 +1,138 @@
+# The 15 property facts that public data does not fully answer.
+# Source: research/apis/offline-data-and-legal.md, retrieved 2026-11-30.
+# The list is the same for every property. The town office and the people you
+# call change with the address. Buckets: automated, form_or_call, licensed.
+
+retrieved_at = "2026-11-30"
+same_for_every_property = true
+note = "The 15-item list is the same for every property. The town office and the people you call change with the address."
+
+[[items]]
+number = 1
+item = "Septic as-built and permit status"
+where = "VT DEC Wastewater Program (WWDocs); town clerk (recorded permit); designer/installer; seller"
+route = "Pull the WWDocs file. Request the full DEC regional file. Ask the seller and installer for the as-built and installation certificate. Check the town clerk copy."
+bucket = "form_or_call"
+
+[[items]]
+number = 2
+item = "Well records and water tests"
+where = "VT DEC Well Completion Reports; driller; VDH Lab or certified lab; seller"
+route = "Query the well log database by town, address, or tag. Get the driller report. Ask the seller for the last lab report. Retest before closing with a VDH kit."
+bucket = "automated"
+
+[[items]]
+number = 3
+item = "Survey and boundary"
+where = "Licensed land surveyor; town clerk (recorded plats); VCGI parcel layer"
+route = "Hire a Vermont licensed surveyor. Pull the deed and abutting deeds. Field-check monuments and acreage."
+bucket = "licensed"
+
+[[items]]
+number = 4
+item = "Easements and rights-of-way"
+where = "Town clerk land records (deeds, easements, ROW); town highway map; title company"
+route = "Run a title search. Read the deed Book/Page and the easement language. Get the town highway map. If the way is private, read the maintenance agreement."
+bucket = "form_or_call"
+
+[[items]]
+number = 5
+item = "HOA and condo documents"
+where = "Seller; association board or manager; recorded declaration at town clerk"
+route = "Get the seller package and the association resale certificate. Read the budget, reserve study, minutes, insurance, pending special assessments, and litigation."
+bucket = "form_or_call"
+
+[[items]]
+number = 6
+item = "Zoning verification"
+where = "Town zoning administrator or planner; town permit files; Act 250 district office; DEC wastewater file"
+route = "Request a written zoning verification letter. Pull the permit history. For a nonconforming use, prove the lawful pre-existing use with old permits, tax records, and photos."
+bucket = "form_or_call"
+
+[[items]]
+number = 7
+item = "Certificate of occupancy"
+where = "Town zoning or permit office; builder (RBES certificate); seller"
+route = "Request the CO and occupancy history from the town. If the town has no zoning, expect no CO. Get the RBES certificate and any local inspection records."
+bucket = "form_or_call"
+
+[[items]]
+number = 8
+item = "Utility availability and capacity"
+where = "Electric utility (GMP or the town utility); town water/sewer department; propane and broadband providers"
+route = "File a service application. Ask for an engineering or load check. Get a town water/sewer capacity letter. Ask each provider for a site survey."
+bucket = "form_or_call"
+
+[[items]]
+number = 9
+item = "Flood elevation certificate"
+where = "Owner, lender, or insurer; town floodplain administrator; surveyor/engineer"
+route = "Ask the seller and town for an existing certificate. If none exists, hire a surveyor or engineer to prepare a FEMA Elevation Certificate."
+bucket = "licensed"
+
+[[items]]
+number = 10
+item = "Oil tank status"
+where = "VT DEC tank records; seller; fuel dealer; tank inspector"
+route = "Look for the tank, fill and vent pipes, and the inspection tag. Ask for the last AST inspection checklist. Check removal receipts. Request the DEC file."
+bucket = "automated"
+
+[[items]]
+number = 11
+item = "Radon and mold tests"
+where = "Owner; VDH Lab (radon kits); mold inspector; seller"
+route = "Order a long-term radon kit and test 3-12 months, ideally through a heating season. Hire a mold assessment. Ask the seller for prior reports. Retest after mitigation."
+bucket = "licensed"
+
+[[items]]
+number = 12
+item = "School assignment"
+where = "Town of residence; school district or supervisory union; Vermont AOE"
+route = "Call the district office. Confirm the attendance area, choice or tuition policy, and bus route."
+bucket = "form_or_call"
+
+[[items]]
+number = 13
+item = "Road class and maintenance"
+where = "VTrans town highway map; town road commissioner or selectboard; deed or ROW"
+route = "Download the town map. Confirm it against on-ground conditions with the road commissioner. If private, get the deed maintenance agreement."
+bucket = "automated"
+
+[[items]]
+number = 14
+item = "Pending special assessments"
+where = "Town or village treasurer; selectboard; sewer or water district; HOA board"
+route = "File a records request with the treasurer. Ask for the assessment schedule and any voted but unissued debt. For a condo, read the budget and board minutes."
+bucket = "form_or_call"
+
+[[items]]
+number = 15
+item = "Pending tax appeals"
+where = "Town listers; board of civil authority; clerk; Superior Court"
+route = "Ask the listers and clerk for grievance and appeal records. Check the Superior Court docket for an appeal."
+bucket = "form_or_call"
+
+[[portals]]
+name = "WWDocs"
+url = "https://www.vermont.gov/service/wastewater-septic-permit-search"
+purpose = "Wastewater permit search"
+
+[[portals]]
+name = "Well log database"
+url = "https://dec.vermont.gov/water/groundwater/well-driller-reporting"
+purpose = "Well Completion Reports"
+
+[[portals]]
+name = "VCGI"
+url = "https://vcgi.vermont.gov/"
+purpose = "Parcel and geospatial data"
+
+[[portals]]
+name = "AOT town maps"
+url = "https://vtrans.vermont.gov/planning/maps/town-maps"
+purpose = "Town highway maps and road class"
+
+[[portals]]
+name = "Vermont town lister"
+url = "https://tax.vermont.gov/property-valuation-and-review"
+purpose = "Lister card and grand list, by town"

@@ -1,0 +1,76 @@
+# listing-intel
+
+listing-intel builds a property research pack for a Vermont listing or buyer. Give it an address. It collects the public record: parcel, owner, acreage, recorded transfers, market history, the FEMA flood zone, a build cost stack, and the facts that are not on the internet. It adds comps from your own MLS CSV export. It writes Markdown, HTML, JSON, and a source table. Every figure carries a source and a retrieval date. The public layers are Vermont. The comps and build stack work in any state.
+
+## For the friend
+
+1. Download the ZIP.
+2. Unzip it.
+3. Open the folder in Google Antigravity.
+4. Type: "set up listing intel".
+
+The setup sentence installs the skill and downloads the binary. After that, one sentence makes a property pack.
+
+## Manual install
+
+Run these commands in the workspace folder:
+
+```sh
+mkdir -p bin
+curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
+chmod +x bin/listing-intel
+bin/listing-intel --version
+```
+
+Or run `bash scripts/install.sh [DIR]`. The script downloads the latest asset into `DIR/bin` and checks the version.
+
+If macOS blocks the binary, clear the quarantine flag:
+
+```sh
+xattr -d com.apple.quarantine bin/listing-intel
+```
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `listing-intel parcel --address ADDR` | Resolve the parcel, owner, acreage, values, and transfers |
+| `listing-intel ptt --span SPAN --year YYYY` | Read one year of the state Property Transfer Tax archive |
+| `listing-intel comps --csv FILE` | Filter and summarize the MLS CSV export |
+| `listing-intel market --zip <zip>` | Read ZHVI, inventory, median sale, HPI, and mortgage history |
+| `listing-intel build --sqft N --tier custom` | Show the cost stack and all-in planning ranges |
+| `listing-intel offline --address ADDR` | List the 15 facts that are not on the net, with a route for each |
+| `listing-intel town --address ADDR` | Read the town grand list assessment and current tax rates |
+| `listing-intel cards --address ADDR` | Print the VGSI, WWDocs, and RECORDhub query cards |
+| `listing-intel report --address ADDR --csv FILE --out DIR` | Assemble `report.md`, `report.html`, `data.json`, and `sources.csv` |
+| `listing-intel report --assessor-paste FILE` | Attach a saved VGSI assessor parcel page to the pack |
+| `listing-intel report --permits-paste FILE` | Attach a saved VTDEC WWDocs results or project page |
+| `listing-intel report --deed-paste FILE` | Attach RECORDhub deed index rows copied into a TSV or CSV |
+| `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
+
+The report also takes `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out`, it writes to `reports/<address-slug>/`.
+
+## Free data rule
+
+Every source is free and public. The tool uses no paid data key and no paid model key. It does not scrape portals that forbid scraping. Comps come from the agent's own MLS export, which the agent is licensed to use.
+
+## Limits
+
+- This is not an appraisal. It is public-record research for planning.
+- The MLS CSV is licensed data. Keep it in the licensed workspace and do not redistribute it.
+- Free public data has gaps. The tool names a missing value as a gap. It never fills the gap with a zero.
+- Build figures are planning ranges. They are not bids, quotes, or guarantees.
+- The pack reports property facts only. It carries no protected-class data and no demographic profile of neighbors.
+
+## Repo layout
+
+```text
+Cargo.toml                      workspace and release profile
+crates/listing-intel-core/      library: public sources, comps, market, report
+crates/listing-intel-cli/       binary: the listing-intel command
+.agents/skills/listing-intel/   skill for Google Antigravity
+.github/workflows/              CI and release jobs
+scripts/install.sh              download the latest release
+fixtures/                       offline test data
+docs/csv-columns.md             MLS CSV column contract
+```

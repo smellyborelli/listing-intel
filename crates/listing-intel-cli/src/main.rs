@@ -1,0 +1,482 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use listing_intel_core::{
+    Error, FredHttp, HttpTransport, ParcelReport, Result, TownHttp, Transfer, VcgiClient,
+    ZillowHttp, default_cache_dir, doctor, doctor_full, transfers_for_span,
+};
+
+mod commands;
+
+use commands::build::BuildArgs;
+use commands::cards::CardsArgs;
+use commands::comps::CompsArgs;
+use commands::market::MarketArgs;
+use commands::offline::OfflineArgs;
+use commands::report::ReportArgs;
+use commands::town::TownArgs;
+
+/// Property research packs for Vermont listings and buyers.
+#[derive(Debug, Parser)]
+#[command(name = "listing-intel", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Resolve an address to a parcel and its recorded transfers.
+    Parcel {
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        town: Option<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Look up one year of Vermont PTT archive records for a SPAN.
+    Ptt {
+        #[arg(long)]
+        span: String,
+        #[arg(long)]
+        year: u16,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+    },
+    /// Filter and summarize the agent's MLS CSV export.
+    Comps {
+        /// Path to the MLS CSV export.
+        #[arg(long)]
+        csv: PathBuf,
+        /// Remove this address from the comp set and report it as the subject.
+        #[arg(long)]
+        subject_address: Option<String>,
+        /// Subject living area. Enables the size-only naive adjustment.
+        #[arg(long)]
+        subject_sqft: Option<f64>,
+        /// Window length in months, counted back from --as-of.
+        #[arg(long)]
+        months: Option<u32>,
+        /// Window end date in YYYY-MM-DD. Defaults to today.
+        #[arg(long)]
+        as_of: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read FRED and Zillow market history for a ZIP.
+    Market {
+        #[arg(long)]
+        zip: String,
+        #[arg(long)]
+        json: bool,
+        /// Download the Zillow files even when a cache file exists.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Planning cost stack for one living area and build tier.
+    Build {
+        /// Living area in square feet. Greater than 0 and at most 6000.
+        #[arg(long)]
+        sqft: u32,
+        /// builder_grade, production, custom, timber, or modular.
+        #[arg(long, default_value = "custom")]
+        tier: String,
+        /// Add the well adder to the site items.
+        #[arg(long)]
+        well: bool,
+        /// Add the power service upgrade adder to the site items.
+        #[arg(long)]
+        power: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The 15-item "not on the net" checklist with a route for each item.
+    Offline {
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The town's grand list assessment and current tax rates.
+    Town {
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        town: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the paste-assisted source cards for one parcel.
+    Cards {
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        town: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Assemble the full property research pack.
+    Report {
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        town: Option<String>,
+        #[arg(long)]
+        zip: Option<String>,
+        /// Path to the MLS CSV export.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Subject living area for the size-only comp adjustment.
+        #[arg(long)]
+        subject_sqft: Option<f64>,
+        /// Living area for the build cost stack.
+        #[arg(long)]
+        sqft: Option<u32>,
+        /// builder_grade, production, custom, timber, or modular.
+        #[arg(long, default_value = "custom")]
+        tier: String,
+        /// Add one year of Vermont PTT archive records.
+        #[arg(long)]
+        ptt_year: Option<u16>,
+        /// Saved VGSI assessor parcel page.
+        #[arg(long)]
+        assessor_paste: Option<PathBuf>,
+        /// Saved VTDEC WWDocs results or project page.
+        #[arg(long)]
+        permits_paste: Option<PathBuf>,
+        /// RECORDhub index rows copied into a TSV or CSV.
+        #[arg(long)]
+        deed_paste: Option<PathBuf>,
+        /// Skip the town grand list and tax record.
+        #[arg(long)]
+        no_town: bool,
+        /// Output directory. Defaults to reports/<address-slug>/.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check the VCGI endpoints, plus all sources with --full.
+    Doctor {
+        /// Also check FEMA NFHL, FRED, and Zillow ZHVI.
+        #[arg(long)]
+        full: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(error.exit_code() as u8)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Command::Parcel {
+            address,
+            town,
+            json,
+            offline,
+        } => run_parcel(&address, town.as_deref(), json, offline),
+        Command::Ptt {
+            span,
+            year,
+            json,
+            cache_dir,
+        } => run_ptt(&span, year, json, cache_dir),
+        Command::Comps {
+            csv,
+            subject_address,
+            subject_sqft,
+            months,
+            as_of,
+            json,
+        } => commands::comps::run(CompsArgs {
+            csv,
+            subject_address,
+            subject_sqft,
+            months,
+            as_of,
+            json,
+        }),
+        Command::Market { zip, json, refresh } => {
+            commands::market::run(MarketArgs { zip, json, refresh })
+        }
+        Command::Build {
+            sqft,
+            tier,
+            well,
+            power,
+            json,
+        } => commands::build::run(BuildArgs {
+            sqft,
+            tier,
+            well,
+            power,
+            json,
+        }),
+        Command::Offline { address, json } => commands::offline::run(OfflineArgs { address, json }),
+        Command::Town {
+            address,
+            town,
+            json,
+        } => commands::town::run(TownArgs {
+            address,
+            town,
+            json,
+        }),
+        Command::Cards {
+            address,
+            town,
+            json,
+        } => commands::cards::run(CardsArgs {
+            address,
+            town,
+            json,
+        }),
+        Command::Report {
+            address,
+            town,
+            zip,
+            csv,
+            subject_sqft,
+            sqft,
+            tier,
+            ptt_year,
+            assessor_paste,
+            permits_paste,
+            deed_paste,
+            no_town,
+            out,
+            json,
+        } => commands::report::run(ReportArgs {
+            address,
+            town,
+            zip,
+            csv,
+            subject_sqft,
+            sqft,
+            tier,
+            ptt_year,
+            assessor_paste,
+            permits_paste,
+            deed_paste,
+            no_town,
+            out,
+            json,
+        }),
+        Command::Doctor { full } => run_doctor(full),
+    }
+}
+
+fn run_ptt(span: &str, year: u16, json: bool, cache_dir: Option<PathBuf>) -> Result<()> {
+    let cache_dir = cache_dir.unwrap_or_else(default_cache_dir);
+    let lookup = transfers_for_span(year, span, &cache_dir)?;
+
+    eprintln!(
+        "zip: {} ({})",
+        lookup.archive.path.display(),
+        if lookup.archive.from_cache {
+            "from cache"
+        } else {
+            "downloaded"
+        }
+    );
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&lookup.transfers)
+                .map_err(|error| Error::BadInput(error.to_string()))?
+        );
+    } else {
+        print_ptt(&lookup.transfers, span, year);
+    }
+    Ok(())
+}
+
+fn print_ptt(transfers: &[Transfer], span: &str, year: u16) {
+    if transfers.is_empty() {
+        println!("No PTT records for {span} in {year}.");
+        return;
+    }
+
+    for (index, transfer) in transfers.iter().enumerate() {
+        if index > 0 {
+            println!();
+        }
+        println!(
+            "{}  {}  {}",
+            transfer.close_date.as_deref().unwrap_or("-"),
+            transfer
+                .price
+                .map(|price| format!("${}", with_commas(price as i64)))
+                .unwrap_or_else(|| "-".to_string()),
+            transfer.span
+        );
+        println!("  Street: {}", transfer.street.as_deref().unwrap_or("-"));
+        println!("  Town: {}", transfer.town.as_deref().unwrap_or("-"));
+        println!("  Seller: {}", transfer.seller.as_deref().unwrap_or("-"));
+        println!("  Buyer: {}", transfer.buyer.as_deref().unwrap_or("-"));
+        println!("  DLN: {}", transfer.dln.as_deref().unwrap_or("-"));
+        println!("  Source: {}", transfer.source);
+    }
+}
+
+fn run_parcel(address: &str, town: Option<&str>, json: bool, offline: bool) -> Result<()> {
+    let transport = HttpTransport::new()?;
+    let client = if offline {
+        VcgiClient::with_fixtures(transport, fixtures_dir())
+    } else {
+        VcgiClient::online(transport)
+    };
+
+    let report = client.parcel(address, town)?;
+    if json {
+        println!("{}", report.to_json_pretty()?);
+    } else {
+        print_human(&report);
+    }
+    Ok(())
+}
+
+fn fixtures_dir() -> PathBuf {
+    std::env::var_os("LISTING_INTEL_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("fixtures/vcgi"))
+}
+
+fn print_human(report: &ParcelReport) {
+    let parcel = &report.parcel;
+
+    println!("Address: {}", parcel.address);
+    println!("SPAN: {}", parcel.span);
+    println!("Town: {}", parcel.town);
+    println!("Owner: {}", parcel.owner.as_deref().unwrap_or("unknown"));
+    println!(
+        "Acres: {}",
+        parcel
+            .acres
+            .map(|acres| acres.to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    );
+    println!(
+        "{}",
+        value_line("Land value", parcel.land_value, parcel.gl_year)
+    );
+    println!(
+        "{}",
+        value_line(
+            "Improvement value",
+            parcel.improvement_value,
+            parcel.gl_year
+        )
+    );
+    println!(
+        "{}",
+        value_line("Total value", parcel.total_value, parcel.gl_year)
+    );
+    println!();
+
+    println!("Transfers:");
+    if report.transfers.is_empty() {
+        println!("  none recorded");
+    } else {
+        println!("  {:<12} {:>12}  {:<14} Exemption", "Date", "Price", "Deed");
+        for transfer in &report.transfers {
+            let date = transfer.close_date.as_deref().unwrap_or("-");
+            let price = transfer
+                .price
+                .map(|price| format!("${}", with_commas(price as i64)))
+                .unwrap_or_else(|| "-".to_string());
+            let deed = match (&transfer.deed_book, &transfer.deed_page) {
+                (Some(book), Some(page)) => format!("{book}/{page}"),
+                (Some(book), None) => book.clone(),
+                (None, Some(page)) => page.clone(),
+                (None, None) => "-".to_string(),
+            };
+            println!(
+                "  {:<12} {:>12}  {:<14} {}",
+                date,
+                price,
+                deed,
+                transfer.exemption.as_deref().unwrap_or("-")
+            );
+        }
+    }
+    println!();
+
+    println!("Sources:");
+    for source in &report.sources {
+        println!("  {} (retrieved {})", source.url, source.retrieved_at);
+    }
+}
+
+fn value_line(label: &str, value: Option<i64>, year: Option<i32>) -> String {
+    let amount = value
+        .map(|value| format!("${}", with_commas(value)))
+        .unwrap_or_else(|| "unknown".to_string());
+    let year = year
+        .map(|year| year.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    format!("{label}: {amount} (Value year {year})")
+}
+
+fn with_commas(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if value < 0 { format!("-{out}") } else { out }
+}
+
+fn run_doctor(full: bool) -> Result<()> {
+    let transport = HttpTransport::new()?;
+    let checks = if full {
+        let fred = FredHttp::new()?;
+        let zillow = ZillowHttp::new()?;
+        let town = TownHttp::new()?;
+        doctor_full(&transport, &fred, &zillow, &town)
+    } else {
+        doctor(&transport)
+    };
+    let passed = checks.iter().filter(|check| check.ok).count();
+
+    for check in &checks {
+        let verdict = if check.ok { "OK" } else { "FAIL" };
+        let status = check
+            .status
+            .map(|status| format!("HTTP {status}"))
+            .unwrap_or_else(|| "no status".to_string());
+        println!("{}: {} ({})", check.name, verdict, status);
+        if let Some(error) = &check.error {
+            println!("  {error}");
+        }
+    }
+    println!("{passed} of {} OK", checks.len());
+
+    if passed == checks.len() {
+        Ok(())
+    } else {
+        Err(Error::BadInput(format!(
+            "{} of {} endpoints OK",
+            passed,
+            checks.len()
+        )))
+    }
+}

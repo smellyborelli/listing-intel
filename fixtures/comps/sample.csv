@@ -1,0 +1,7 @@
+Property Address,Listing Status,Sold Date,Sold Price,Asking Price,Days on Market,Bedrooms,Bathrooms,Living Area
+12 Larch Way,Sold,2026-01-10,"$300,000","$310,000",40,3,2,"1,500"
+48 Quarry Road,Closed,02/15/2026,"$450,000","$460,000",25,4,2,"2,000"
+7 Fern Hollow,C,03/01/26,"$250,000","$255,000",60,2,1,"1,000"
+91 Kestrel Drive,Active,2026-03-05,"$500,000",,,4,3,
+5 Birch Bend,Sold,2026-03-10,"$0",,,3,2,"1,200"
+12 Larch Way,Sold,01/10/2026,"$300,000","$310,000",40,3,2,"1,500"

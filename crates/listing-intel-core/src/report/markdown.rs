@@ -1,0 +1,1199 @@
+//! Markdown rendering for the property research pack.
+
+use std::fmt::Write as _;
+
+use crate::offline::Bucket;
+use crate::report::{ReportData, money, money_float, trim_number};
+use crate::town::assessor::AssessorCard;
+use crate::town::permits::{PermitProject, PermitStatus};
+
+/// Render the whole pack as Markdown.
+pub fn render(data: &ReportData) -> String {
+    let mut out = String::new();
+
+    let _ = writeln!(out, "# Property research pack");
+    out.push('\n');
+    let _ = writeln!(out, "**Address:** {}", data.address);
+    let _ = writeln!(out, "**Generated:** {}", data.generated_at);
+    let _ = writeln!(
+        out,
+        "**ZIP:** {}",
+        data.zip.as_deref().unwrap_or("not given")
+    );
+    out.push('\n');
+
+    section_subject(&mut out, data, data.parcel_retrieved_at.as_deref());
+    section_reappraisal(&mut out, data);
+    section_town(&mut out, data);
+    section_assessor(&mut out, data);
+    section_sales(&mut out, data);
+    section_deed(&mut out, data);
+    section_permits(&mut out, data);
+    section_comps(&mut out, data);
+    section_market(&mut out, data);
+    section_build(&mut out, data);
+    section_flood(&mut out, data);
+    section_offline(&mut out, data);
+    section_sources(&mut out, data);
+    section_limits(&mut out);
+
+    out
+}
+
+fn section_subject(out: &mut String, data: &ReportData, date: Option<&str>) {
+    out.push_str("## Subject\n\n");
+    match &data.parcel {
+        Some(parcel) => {
+            let date = date.unwrap_or(&data.generated_at);
+            let mut rows = vec![
+                sourced_row("Address", &parcel.address, "VCGI parcels", date),
+                sourced_row("SPAN", &parcel.span, "VCGI parcels", date),
+                sourced_row("Town", &parcel.town, "VCGI parcels", date),
+            ];
+            match &data.town {
+                Some(town) => {
+                    let source = format!("Killington grand list {}", town.current.year);
+                    let town_date = town.current.retrieved_at.as_str();
+                    rows.push(sourced_row(
+                        "Owner of record",
+                        &town.current.owner,
+                        &source,
+                        town_date,
+                    ));
+                    rows.push(sourced_row(
+                        "Acreage",
+                        &town
+                            .current
+                            .acres
+                            .map(trim_number)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        &source,
+                        town_date,
+                    ));
+                    rows.push(sourced_row(
+                        "Parcel #",
+                        &town.current.parcel_no,
+                        &source,
+                        town_date,
+                    ));
+                    rows.push(sourced_row(
+                        "Assessed value",
+                        &town
+                            .current
+                            .assessed
+                            .map(money)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        &source,
+                        town_date,
+                    ));
+                    rows.push(sourced_row(
+                        "Homestead value",
+                        &town
+                            .current
+                            .homestead
+                            .map(money)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        &source,
+                        town_date,
+                    ));
+                    rows.push(sourced_row(
+                        "Grand list year",
+                        &town.current.year.to_string(),
+                        &source,
+                        town_date,
+                    ));
+                    if parcel.total_value == Some(0)
+                        && town.current.assessed.is_some_and(|value| value != 0)
+                    {
+                        rows.push(sourced_row(
+                            "VCGI value",
+                            "$0 (stale)",
+                            "VCGI parcels",
+                            date,
+                        ));
+                    }
+                }
+                None => {
+                    rows.push(sourced_row(
+                        "Owner of record",
+                        parcel.owner.as_deref().unwrap_or("not reported"),
+                        "VCGI parcels",
+                        date,
+                    ));
+                    rows.push(sourced_row(
+                        "Acreage",
+                        &parcel
+                            .acres
+                            .map(trim_number)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "VCGI parcels",
+                        date,
+                    ));
+                    rows.push(sourced_row(
+                        "Land value",
+                        &parcel
+                            .land_value
+                            .map(money)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "VCGI parcels",
+                        date,
+                    ));
+                    rows.push(sourced_row(
+                        "Improvement value",
+                        &parcel
+                            .improvement_value
+                            .map(money)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "VCGI parcels",
+                        date,
+                    ));
+                    rows.push(sourced_row(
+                        "Total value",
+                        &parcel
+                            .total_value
+                            .map(money)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "VCGI parcels",
+                        date,
+                    ));
+                    rows.push(sourced_row(
+                        "Grand list year",
+                        &parcel
+                            .gl_year
+                            .map(|year| year.to_string())
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "VCGI parcels",
+                        date,
+                    ));
+                }
+            }
+            table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
+        }
+        None => {
+            out.push_str("No parcel record was returned for this address. See the gaps below.\n\n");
+        }
+    }
+    gaps_for(out, data, "Subject");
+}
+
+fn section_reappraisal(out: &mut String, data: &ReportData) {
+    let Some(town) = &data.town else {
+        return;
+    };
+    let Some(prior) = &town.prior else {
+        return;
+    };
+    let (Some(previous), Some(current)) = (prior.assessed, town.current.assessed) else {
+        return;
+    };
+    if previous == current {
+        return;
+    }
+    let delta = town.assessed_delta_pct.unwrap_or(0.0);
+    out.push_str("## Reappraisal\n\n");
+    let _ = writeln!(
+        out,
+        "Killington completed a {} reappraisal. The assessment moved from ${} to ${} ({delta:+.1}%). Compare tax, not rate.\n",
+        town.current.year,
+        money(previous),
+        money(current)
+    );
+}
+
+fn section_town(out: &mut String, data: &ReportData) {
+    let Some(town) = &data.town else {
+        gaps_for(out, data, "Town assessment and tax");
+        return;
+    };
+    out.push_str("## Town assessment and tax\n\n");
+    let rows = town_rows(town, &data.generated_at);
+    table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
+    if !town.conflicts.is_empty() {
+        out.push_str("Conflicts shown, not resolved:\n\n");
+        for conflict in &town.conflicts {
+            let _ = writeln!(out, "- {conflict}");
+        }
+        out.push('\n');
+    }
+    gaps_for(out, data, "Town assessment and tax");
+}
+
+fn town_rows(town: &crate::town::TownRecord, generated_at: &str) -> Vec<Vec<String>> {
+    let current_source = format!("Killington grand list {}", town.current.year);
+    let current_date = town.current.retrieved_at.as_str();
+    let prior = town.prior.as_ref();
+    let prior_source = prior
+        .map(|row| format!("Killington grand list {}", row.year))
+        .unwrap_or_else(|| "Killington grand list".to_string());
+    let prior_date = prior
+        .map(|row| row.retrieved_at.as_str())
+        .unwrap_or(generated_at);
+    let tax_date = town
+        .sources
+        .iter()
+        .find(|source| source.name == "Killington tax rates")
+        .map(|source| source.retrieved_at.as_str())
+        .unwrap_or(generated_at);
+    let tax_source = "Killington tax rates";
+    let class = match prior.and_then(|row| row.cat) {
+        Some(cat) => format!("{} (CAT {cat})", town.class),
+        None => town.class.clone(),
+    };
+    let resident_label = format!("FY{} rate, resident", town.rates.fy);
+    let nonresident_label = format!("FY{} rate, non-resident", town.rates.fy);
+
+    vec![
+        sourced_row(
+            "Grand list year",
+            &town.current.year.to_string(),
+            &current_source,
+            current_date,
+        ),
+        sourced_row(
+            "Assessed value",
+            &town
+                .current
+                .assessed
+                .map(money)
+                .unwrap_or_else(|| "not reported".to_string()),
+            &current_source,
+            current_date,
+        ),
+        sourced_row(
+            "Homestead value",
+            &town
+                .current
+                .homestead
+                .map(money)
+                .unwrap_or_else(|| "not reported".to_string()),
+            &current_source,
+            current_date,
+        ),
+        sourced_row(
+            "Acreage",
+            &town
+                .current
+                .acres
+                .map(trim_number)
+                .unwrap_or_else(|| "not reported".to_string()),
+            &current_source,
+            current_date,
+        ),
+        sourced_row(
+            "Parcel #",
+            &town.current.parcel_no,
+            &current_source,
+            current_date,
+        ),
+        sourced_row(
+            "Prior year assessed",
+            &prior
+                .and_then(|row| row.assessed)
+                .map(money)
+                .unwrap_or_else(|| "not reported".to_string()),
+            &prior_source,
+            prior_date,
+        ),
+        sourced_row(
+            "Prior total tax",
+            &money_float(town.prior_tax),
+            &prior_source,
+            prior_date,
+        ),
+        sourced_row(
+            &resident_label,
+            &format!("{:.4}", town.rates.resident),
+            tax_source,
+            tax_date,
+        ),
+        sourced_row(
+            &nonresident_label,
+            &format!("{:.4}", town.rates.nonresident),
+            tax_source,
+            tax_date,
+        ),
+        sourced_row(
+            "Resident annual estimate",
+            &money_float(town.resident_estimate),
+            tax_source,
+            tax_date,
+        ),
+        sourced_row(
+            "Non-resident annual estimate",
+            &money_float(town.nonresident_estimate),
+            tax_source,
+            tax_date,
+        ),
+        sourced_row("Class used (prior CAT)", &class, tax_source, tax_date),
+        sourced_row(
+            "Tax change at that class",
+            &town
+                .tax_delta_pct
+                .map(|value| format!("{value:+.1}%"))
+                .unwrap_or_else(|| "not reported".to_string()),
+            tax_source,
+            tax_date,
+        ),
+    ]
+}
+
+fn section_assessor(out: &mut String, data: &ReportData) {
+    out.push_str("## Assessor card\n\n");
+    match &data.assessor {
+        Some(card) => {
+            let date = data.generated_at.as_str();
+            let source = "VGSI assessor card";
+            let rows = vec![
+                sourced_row("Owner", &text(card.owner.as_deref()), source, date),
+                sourced_row("Location", &text(card.location.as_deref()), source, date),
+                sourced_row("Use", &text(card.use_description.as_deref()), source, date),
+                sourced_row("Year built", &integer(card.year_built), source, date),
+                sourced_row(
+                    "Living area",
+                    &card
+                        .living_area_sqft
+                        .map(|area| format!("{area} sqft"))
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    source,
+                    date,
+                ),
+                sourced_row(
+                    "Stories",
+                    &card
+                        .stories
+                        .map(trim_number)
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    source,
+                    date,
+                ),
+                sourced_row("Style", &text(card.style.as_deref()), source, date),
+                sourced_row("Bedrooms", &integer(card.bedrooms), source, date),
+                sourced_row("Full baths", &integer(card.baths_full), source, date),
+                sourced_row("Half baths", &integer(card.baths_half), source, date),
+                sourced_row("Heating", &text(card.heating().as_deref()), source, date),
+                sourced_row("Basement", &text(card.basement.as_deref()), source, date),
+                sourced_row("Garage", &text(card.garage.as_deref()), source, date),
+                sourced_row(
+                    "Acres",
+                    &card
+                        .acres
+                        .map(trim_number)
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    source,
+                    date,
+                ),
+                sourced_row("Land value", &dollar(card.land_value), source, date),
+                sourced_row("Building value", &dollar(card.building_value), source, date),
+                sourced_row("Total value", &dollar(card.total_value), source, date),
+                sourced_row(
+                    "Valuation year",
+                    &integer(card.valuation_year),
+                    source,
+                    date,
+                ),
+                sourced_row("Deed book/page", &assessor_deed(card), source, date),
+            ];
+            table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
+
+            let conflicts = assessor_conflicts(card, data);
+            if !conflicts.is_empty() {
+                out.push_str("Conflicts shown, not resolved:\n\n");
+                for conflict in &conflicts {
+                    let _ = writeln!(out, "- {conflict}");
+                }
+                out.push('\n');
+            }
+
+            if !card.sales.is_empty() {
+                let sales: Vec<Vec<String>> = card
+                    .sales
+                    .iter()
+                    .map(|sale| {
+                        vec![
+                            text(sale.owner.as_deref()),
+                            dollar(sale.price),
+                            text(sale.certificate.as_deref()),
+                            text(sale.book_page.as_deref()),
+                            text(sale.instrument.as_deref()),
+                            text(sale.sale_date.as_deref()),
+                        ]
+                    })
+                    .collect();
+                table(
+                    out,
+                    &[
+                        "Owner",
+                        "Price",
+                        "Certificate",
+                        "Book & page",
+                        "Instrument",
+                        "Sale date",
+                    ],
+                    &sales,
+                );
+            }
+        }
+        None => {
+            if data.assessor_paste.is_some() {
+                out.push_str("The saved assessor page could not be read. See the gaps below.\n\n");
+            } else {
+                out.push_str("No saved assessor card was supplied. See the gaps below.\n\n");
+            }
+        }
+    }
+    gaps_for(out, data, "Assessor card");
+}
+
+fn assessor_deed(card: &AssessorCard) -> String {
+    match (&card.book, &card.page) {
+        (Some(book), Some(page)) => format!("{book}/{page}"),
+        (Some(book), None) => book.clone(),
+        (None, Some(page)) => page.clone(),
+        (None, None) => "not reported".to_string(),
+    }
+}
+
+/// VGSI and VCGI disagree on acres and deed book/page. Both are shown; the
+/// VCGI values in the Subject section are never overwritten.
+fn assessor_conflicts(card: &AssessorCard, data: &ReportData) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    if let (Some(assessor), Some(vcgi)) = (
+        card.acres,
+        data.parcel.as_ref().and_then(|parcel| parcel.acres),
+    ) && (assessor - vcgi).abs() > 0.01
+    {
+        conflicts.push(format!(
+            "Acreage: VGSI {} ac vs VCGI {} ac",
+            trim_number(assessor),
+            trim_number(vcgi)
+        ));
+    }
+    if let (Some(book), Some(page)) = (&card.book, &card.page)
+        && let Some(vcgi) = latest_deed(data)
+    {
+        let assessor = format!("{book}/{page}");
+        if assessor != vcgi {
+            conflicts.push(format!("Deed book/page: VGSI {assessor} vs VCGI {vcgi}"));
+        }
+    }
+    conflicts
+}
+
+fn latest_deed_transfer(data: &ReportData) -> Option<&crate::types::Transfer> {
+    data.transfers
+        .iter()
+        .filter(|transfer| transfer.deed_book.is_some() && transfer.deed_page.is_some())
+        .max_by(|left, right| left.close_date.cmp(&right.close_date))
+}
+
+fn latest_deed(data: &ReportData) -> Option<String> {
+    let mut transfers: Vec<&crate::types::Transfer> = data
+        .transfers
+        .iter()
+        .filter(|transfer| transfer.deed_book.is_some() && transfer.deed_page.is_some())
+        .collect();
+    transfers.sort_by(|left, right| right.close_date.cmp(&left.close_date));
+    transfers.first().map(|transfer| {
+        format!(
+            "{}/{}",
+            transfer.deed_book.as_deref().unwrap_or_default(),
+            transfer.deed_page.as_deref().unwrap_or_default()
+        )
+    })
+}
+
+fn section_permits(out: &mut String, data: &ReportData) {
+    out.push_str("## Permits and plans\n\n");
+    match &data.permits {
+        Some(report) => match report.status {
+            PermitStatus::NoneOnFile => {
+                let _ = writeln!(
+                    out,
+                    "State wastewater (VTDEC WWDocs), SPAN {}: No wastewater permit on file for this SPAN.\n",
+                    report.queried.span
+                );
+            }
+            PermitStatus::Found => {
+                let _ = writeln!(
+                    out,
+                    "State wastewater (VTDEC WWDocs), SPAN {}: {} permit(s) on file.\n",
+                    report.queried.span,
+                    report.projects.len()
+                );
+                for project in &report.projects {
+                    project_markdown(out, project);
+                }
+            }
+        },
+        None => {
+            if data.permits_paste.is_some() {
+                out.push_str("The saved WWDocs page could not be read. See the gaps below.\n\n");
+            } else {
+                out.push_str("No saved WWDocs page was supplied. See the gaps below.\n\n");
+            }
+        }
+    }
+    gaps_for(out, data, "Permits and plans");
+}
+
+fn project_markdown(out: &mut String, project: &PermitProject) {
+    let _ = writeln!(out, "### {}\n", project.project_id);
+    let rows = vec![
+        vec!["Town".to_string(), text(project.town.as_deref())],
+        vec!["Owner".to_string(), text(project.owner.as_deref())],
+        vec!["Street".to_string(), text(project.street.as_deref())],
+        vec!["SPAN".to_string(), text(project.span.as_deref())],
+        vec!["Issued".to_string(), text(project.issued.as_deref())],
+        vec!["Lot".to_string(), text(project.lot.as_deref())],
+        vec![
+            "Description".to_string(),
+            text(project.description.as_deref()),
+        ],
+    ];
+    table(out, &["Field", "Value"], &rows);
+
+    let folders = project
+        .folders
+        .iter()
+        .map(|folder| format!("{} {}", folder.name, folder.documents))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let certificate = if project.installation_certificate_present {
+        "present"
+    } else {
+        "absent"
+    };
+    let _ = writeln!(
+        out,
+        "Documents: {} total ({}); {} approved plans; installation certificate {}.\n",
+        project.files.len(),
+        folders,
+        project.documents_in("Approved Plans"),
+        certificate
+    );
+
+    if !project.files.is_empty() {
+        let rows: Vec<Vec<String>> = project
+            .files
+            .iter()
+            .map(|file| {
+                vec![
+                    text(file.folder.as_deref()),
+                    file.name.clone(),
+                    integer(file.size_kb),
+                    text(file.download_url.as_deref()),
+                    text(file.view_url.as_deref()),
+                ]
+            })
+            .collect();
+        table(
+            out,
+            &["Folder", "Document", "Size (KB)", "Download", "View"],
+            &rows,
+        );
+    }
+}
+
+fn text(value: Option<&str>) -> String {
+    value.unwrap_or("not reported").to_string()
+}
+
+fn integer(value: Option<i64>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "not reported".to_string())
+}
+
+fn dollar(value: Option<i64>) -> String {
+    value
+        .map(money)
+        .unwrap_or_else(|| "not reported".to_string())
+}
+
+fn sourced_row(label: &str, value: &str, source: &str, date: &str) -> Vec<String> {
+    vec![
+        label.to_string(),
+        value.to_string(),
+        source.to_string(),
+        date.to_string(),
+    ]
+}
+
+fn section_sales(out: &mut String, data: &ReportData) {
+    out.push_str("## Sale history\n\n");
+    if data.transfers.is_empty() {
+        out.push_str("No recorded transfers were found for the parcel.\n\n");
+    } else {
+        let date = data
+            .transfers_retrieved_at
+            .as_deref()
+            .unwrap_or(&data.generated_at);
+        let rows: Vec<Vec<String>> = data
+            .transfers
+            .iter()
+            .map(|transfer| {
+                let is_ptt = transfer.source == "ptt";
+                vec![
+                    transfer
+                        .close_date
+                        .clone()
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    transfer
+                        .price
+                        .map(|price| format!("${}", money(price as i64)))
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    deed(transfer),
+                    transfer
+                        .exemption
+                        .clone()
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    if is_ptt {
+                        "Vermont PTT".to_string()
+                    } else {
+                        "VCGI transfers".to_string()
+                    },
+                    if is_ptt {
+                        data.generated_at.clone()
+                    } else {
+                        date.to_string()
+                    },
+                ]
+            })
+            .collect();
+        table(
+            out,
+            &[
+                "Close date",
+                "Price",
+                "Deed",
+                "Exemption",
+                "Source",
+                "Retrieved",
+            ],
+            &rows,
+        );
+    }
+    gaps_for(out, data, "Sale history");
+}
+
+fn section_deed(out: &mut String, data: &ReportData) {
+    out.push_str("## Deed index\n\n");
+    let town = data
+        .parcel
+        .as_ref()
+        .map(|parcel| parcel.town.as_str())
+        .unwrap_or("this town");
+    let recorded = latest_deed_transfer(data)
+        .map(|transfer| {
+            let date = transfer
+                .close_date
+                .as_deref()
+                .unwrap_or("date not reported");
+            let price = transfer
+                .price
+                .map(|price| format!("${}", money(price as i64)))
+                .unwrap_or_else(|| "price not reported".to_string());
+            format!("{} ({date}, {price})", deed(transfer))
+        })
+        .unwrap_or_else(|| {
+            "The recorded deed is not in the VCGI transfer set, so the card cannot name it."
+                .to_string()
+        });
+
+    match &data.deed {
+        Some(deed) if deed.status == crate::town::deed::DeedStatus::Queried => {
+            let _ = writeln!(
+                out,
+                "Source: {}. Index coverage {} to {} is the portal's published coverage; re-check it before relying on a missing instrument. Retrieved {}.\n",
+                deed.source, deed.coverage_from, deed.coverage_thru, deed.retrieved_at
+            );
+            let rows: Vec<Vec<String>> = deed
+                .rows
+                .iter()
+                .map(|row| {
+                    vec![
+                        row.date.clone(),
+                        row.instrument.clone(),
+                        text(row.party_one.as_deref()),
+                        text(row.party_two.as_deref()),
+                        text(row.description.as_deref()),
+                        row.book_page.clone(),
+                        row.scan_pages
+                            .map(|pages| pages.to_string())
+                            .unwrap_or_else(|| "not reported".to_string()),
+                    ]
+                })
+                .collect();
+            table(
+                out,
+                &[
+                    "Date",
+                    "Type",
+                    "Party one",
+                    "Party two",
+                    "Description",
+                    "Book/Page",
+                    "Scan pages",
+                ],
+                &rows,
+            );
+            if latest_deed_transfer(data).is_none() {
+                let _ = writeln!(out, "{recorded}\n");
+            }
+        }
+        Some(deed) => {
+            if deed.coverage_from.is_empty() || deed.coverage_thru.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "Not queried. No RECORDhub deed index is configured for {town}. The town clerk handles land records.\n"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "Not queried. RECORDhub Killington needs a free account; the index is free and images are paid. Deed {recorded} is within coverage {} to {}.\n",
+                    deed.coverage_from, deed.coverage_thru
+                );
+            }
+        }
+        None => {
+            if data.deed_paste.is_some() {
+                out.push_str("The deed paste could not be read. See the gaps below.\n\n");
+            } else {
+                out.push_str(
+                    "Not queried. No RECORDhub deed index was supplied. Run `cards` for the book/page and paste the index rows.\n\n",
+                );
+            }
+        }
+    }
+    gaps_for(out, data, "Deed index");
+}
+
+fn section_comps(out: &mut String, data: &ReportData) {
+    out.push_str("## Comps\n\n");
+    match &data.comps {
+        Some(comps) => {
+            let date = data
+                .comps_retrieved_at
+                .as_deref()
+                .unwrap_or(&data.generated_at);
+            let source = "MLS CSV (licensed)";
+            let _ = writeln!(
+                out,
+                "Source: {source} export at `{}`. Retrieved {date}.",
+                data.csv_path.as_deref().unwrap_or("not reported")
+            );
+            let _ = writeln!(
+                out,
+                "Read {}. Kept {}. Excluded for status: {}. Excluded for a zero price: {}. Out of window: {}. Duplicates dropped: {}.",
+                comps.counts.read,
+                comps.counts.kept,
+                comps.counts.excluded_status,
+                comps.counts.excluded_zero_price,
+                comps.counts.excluded_out_of_window,
+                comps.counts.dropped_duplicate
+            );
+            out.push('\n');
+
+            let stats = &comps.stats;
+            let stat_rows = vec![
+                stat_row(
+                    "Median close price",
+                    money_float(stats.median_price),
+                    source,
+                    date,
+                ),
+                stat_row(
+                    "Mean close price",
+                    money_float(stats.mean_price),
+                    source,
+                    date,
+                ),
+                stat_row(
+                    "Median price per square foot",
+                    money_float(stats.median_price_per_sqft),
+                    source,
+                    date,
+                ),
+                stat_row(
+                    "Median days on market",
+                    number(stats.median_dom),
+                    source,
+                    date,
+                ),
+            ];
+            table(out, &["Figure", "Value", "Source", "Retrieved"], &stat_rows);
+
+            if comps.comps.is_empty() {
+                out.push_str("No sold comps reached the comp set.\n\n");
+            } else {
+                let rows: Vec<Vec<String>> = comps
+                    .comps
+                    .iter()
+                    .map(|comp| {
+                        let price_per_sqft = comp
+                            .comp
+                            .sqft
+                            .filter(|sqft| *sqft > 0.0)
+                            .map(|sqft| money_float(Some(comp.comp.close_price / sqft)))
+                            .unwrap_or_else(|| "not reported".to_string());
+                        vec![
+                            comp.comp.address.clone(),
+                            comp.comp
+                                .close_date
+                                .clone()
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            format!("${}", money(comp.comp.close_price as i64)),
+                            price_per_sqft,
+                            comp.comp
+                                .beds
+                                .map(trim_number)
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            comp.comp
+                                .baths
+                                .map(trim_number)
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            comp.comp
+                                .sqft
+                                .map(trim_number)
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            comp.comp
+                                .dom
+                                .map(|dom| dom.to_string())
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            source.to_string(),
+                            date.to_string(),
+                        ]
+                    })
+                    .collect();
+                table(
+                    out,
+                    &[
+                        "Address",
+                        "Close date",
+                        "Price",
+                        "$/sqft",
+                        "Beds",
+                        "Baths",
+                        "Sqft",
+                        "DOM",
+                        "Source",
+                        "Retrieved",
+                    ],
+                    &rows,
+                );
+            }
+
+            for gap in &comps.gaps {
+                let _ = writeln!(out, "- {}", gap.message);
+            }
+            if !comps.gaps.is_empty() {
+                out.push('\n');
+            }
+        }
+        None => out.push_str("No comps were read. See the gaps below.\n\n"),
+    }
+    gaps_for(out, data, "Comps");
+}
+
+fn section_market(out: &mut String, data: &ReportData) {
+    out.push_str("## Market\n\n");
+    match &data.market {
+        Some(market) => {
+            let _ = writeln!(out, "ZIP {}.", market.zip);
+            out.push('\n');
+            if market.points.is_empty() {
+                out.push_str("No market points were returned.\n\n");
+            } else {
+                let rows: Vec<Vec<String>> = market
+                    .points
+                    .iter()
+                    .map(|point| {
+                        vec![
+                            point.source.clone(),
+                            point.metric.clone(),
+                            point.geo.clone(),
+                            point.date.clone(),
+                            trim_number(point.value),
+                            point
+                                .yoy_pct
+                                .map(|value| format!("{value:+.2}%"))
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            point.retrieved_at.clone(),
+                        ]
+                    })
+                    .collect();
+                table(
+                    out,
+                    &[
+                        "Source",
+                        "Metric",
+                        "Geo",
+                        "Date",
+                        "Value",
+                        "Year over year",
+                        "Retrieved",
+                    ],
+                    &rows,
+                );
+            }
+            for gap in &market.gaps {
+                let _ = writeln!(
+                    out,
+                    "- {} {} {}: {}",
+                    gap.source, gap.metric, gap.geo, gap.message
+                );
+            }
+            if !market.gaps.is_empty() {
+                out.push('\n');
+            }
+        }
+        None => out.push_str(
+            "Market data was skipped: the address has no ZIP and --zip was not given.\n\n",
+        ),
+    }
+    gaps_for(out, data, "Market");
+}
+
+fn section_build(out: &mut String, data: &ReportData) {
+    out.push_str("## Build\n\n");
+    match &data.build {
+        Some(build) => {
+            let _ = writeln!(
+                out,
+                "Tier `{}` at {} sqft. Planning ranges, not bids. Local worksheet dated {}.",
+                build.tier,
+                money(i64::from(build.sqft)),
+                crate::report::WORKSHEET_DATE
+            );
+            out.push('\n');
+            let rows = vec![
+                cost_row(
+                    "Chosen tier",
+                    build.chosen_tier.low,
+                    build.chosen_tier.high,
+                    &build.chosen_tier.retrieved_at,
+                ),
+                cost_row(
+                    "Component sum",
+                    build.component_sum.low,
+                    build.component_sum.high,
+                    &build.chosen_tier.retrieved_at,
+                ),
+                cost_row(
+                    "Owner-managed",
+                    build.owner_managed.low,
+                    build.owner_managed.high,
+                    &build.chosen_tier.retrieved_at,
+                ),
+                cost_row(
+                    "Full contract",
+                    build.full_contract.low,
+                    build.full_contract.high,
+                    &build.chosen_tier.retrieved_at,
+                ),
+            ];
+            table(out, &["Figure", "Value", "Source", "Retrieved"], &rows);
+            let _ = writeln!(
+                out,
+                "Contingency: add {} to {} percent to any all-in figure. Shown but not applied.",
+                build.contingency.low_pct, build.contingency.high_pct
+            );
+            out.push('\n');
+        }
+        None => out.push_str("No build stack was requested. Pass --sqft to add one.\n\n"),
+    }
+    gaps_for(out, data, "Build");
+}
+
+fn cost_row(label: &str, low: i64, high: i64, retrieved_at: &str) -> Vec<String> {
+    vec![
+        label.to_string(),
+        format!("${} to ${}", money(low), money(high)),
+        "build-cost worksheet".to_string(),
+        retrieved_at.to_string(),
+    ]
+}
+
+fn section_flood(out: &mut String, data: &ReportData) {
+    out.push_str("## Flood\n\n");
+    match &data.flood {
+        Some(flood) => {
+            if let Some(gap) = &flood.gap {
+                let _ = writeln!(out, "{gap}.");
+                out.push_str(
+                    "That is a data gap, not a finding that the property is outside a flood hazard area.\n\n",
+                );
+            } else {
+                let date = flood.retrieved_at.as_str();
+                let rows = vec![
+                    vec![
+                        "Flood zone".to_string(),
+                        flood
+                            .zone_label()
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "FEMA NFHL".to_string(),
+                        date.to_string(),
+                    ],
+                    vec![
+                        "Subtype".to_string(),
+                        flood
+                            .subtype
+                            .clone()
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "FEMA NFHL".to_string(),
+                        date.to_string(),
+                    ],
+                    vec![
+                        "Special Flood Hazard Area".to_string(),
+                        flood
+                            .sfha
+                            .map(|value| if value { "Yes" } else { "No" }.to_string())
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "FEMA NFHL".to_string(),
+                        date.to_string(),
+                    ],
+                    vec![
+                        "Base flood elevation".to_string(),
+                        flood
+                            .base_flood_elevation
+                            .map(trim_number)
+                            .unwrap_or_else(|| "not reported".to_string()),
+                        "FEMA NFHL".to_string(),
+                        date.to_string(),
+                    ],
+                ];
+                table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
+            }
+        }
+        None => out.push_str("No flood lookup was returned. See the gaps below.\n\n"),
+    }
+    gaps_for(out, data, "Flood");
+}
+
+fn section_offline(out: &mut String, data: &ReportData) {
+    out.push_str("## Data not on the net\n\n");
+    match &data.offline {
+        Some(offline) => {
+            let _ = writeln!(
+                out,
+                "Source: offline checklist, retrieved {}. {} items; the same list applies to every property.",
+                offline.retrieved_at,
+                offline.items.len()
+            );
+            out.push('\n');
+            for bucket in Bucket::all() {
+                let items = offline.items_in(bucket);
+                let _ = writeln!(out, "### {} ({})\n", bucket.label(), items.len());
+                for item in items {
+                    let _ = writeln!(
+                        out,
+                        "{}. **{}** — Where: {}. Route: {}",
+                        item.number, item.item, item.where_, item.route
+                    );
+                    if let Some(note) = data.offline_notes.get(&item.number) {
+                        let _ = writeln!(out, "   - Note: {note}");
+                    }
+                }
+                out.push('\n');
+            }
+        }
+        None => out.push_str("No offline checklist was loaded.\n\n"),
+    }
+    gaps_for(out, data, "Data not on the net");
+}
+
+fn section_sources(out: &mut String, data: &ReportData) {
+    out.push_str("## Sources\n\n");
+    let rows: Vec<Vec<String>> = data
+        .unique_sources()
+        .into_iter()
+        .map(|source| {
+            vec![
+                source.source,
+                source.figure,
+                if source.url.is_empty() {
+                    "local worksheet".to_string()
+                } else {
+                    source.url
+                },
+                source.retrieved_at,
+            ]
+        })
+        .collect();
+    table(out, &["Source", "Figure", "URL", "Retrieved"], &rows);
+}
+
+fn section_limits(out: &mut String) {
+    out.push_str("## Limits\n\n");
+    out.push_str("- This is not an appraisal. It is public-record research for planning.\n");
+    out.push_str("- The MLS CSV is licensed data. Keep it inside the licensed workspace.\n");
+    out.push_str(
+        "- Free public data has gaps. A missing value is named as a gap; it is never filled with a zero.\n",
+    );
+    out.push_str("- Figures are planning ranges, not bids, quotes, or guarantees.\n\n");
+}
+
+fn stat_row(label: &str, value: String, source: &str, date: &str) -> Vec<String> {
+    vec![
+        label.to_string(),
+        value,
+        source.to_string(),
+        date.to_string(),
+    ]
+}
+
+fn number(value: Option<f64>) -> String {
+    value
+        .map(trim_number)
+        .unwrap_or_else(|| "not reported".to_string())
+}
+
+fn deed(transfer: &crate::types::Transfer) -> String {
+    match (&transfer.deed_book, &transfer.deed_page) {
+        (Some(book), Some(page)) => format!("{book}/{page}"),
+        (Some(book), None) => book.clone(),
+        (None, Some(page)) => page.clone(),
+        (None, None) => "not reported".to_string(),
+    }
+}
+
+fn gaps_for(out: &mut String, data: &ReportData, section: &str) {
+    let gaps: Vec<&crate::report::ReportGap> = data
+        .gaps
+        .iter()
+        .filter(|gap| gap.section == section)
+        .collect();
+    if gaps.is_empty() {
+        return;
+    }
+    out.push_str("Gaps:\n\n");
+    for gap in gaps {
+        let _ = writeln!(out, "- {}", gap.message);
+    }
+    out.push('\n');
+}
+
+fn table(out: &mut String, headers: &[&str], rows: &[Vec<String>]) {
+    out.push('|');
+    for header in headers {
+        let _ = write!(out, " {} |", md_cell(header));
+    }
+    out.push('\n');
+    out.push('|');
+    for _ in headers {
+        out.push_str(" --- |");
+    }
+    out.push('\n');
+    for row in rows {
+        out.push('|');
+        for cell in row {
+            let _ = write!(out, " {} |", md_cell(cell));
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+}
+
+fn md_cell(value: &str) -> String {
+    value.replace('|', "\\|").replace(['\n', '\r'], " ")
+}

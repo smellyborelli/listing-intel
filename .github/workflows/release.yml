@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build aarch64
+        run: cargo build --release --locked --target aarch64-apple-darwin
+      - name: Build x86_64
+        run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Create universal binary
+        run: |
+          mkdir -p dist
+          lipo -create \
+            target/aarch64-apple-darwin/release/listing-intel \
+            target/x86_64-apple-darwin/release/listing-intel \
+            -output dist/listing-intel-universal-apple-darwin
+          lipo -info dist/listing-intel-universal-apple-darwin
+          shasum -a 256 dist/listing-intel-universal-apple-darwin > dist/listing-intel-universal-apple-darwin.sha256
+      - name: Create release
+        run: gh release create "$GITHUB_REF_NAME" dist/listing-intel-universal-apple-darwin dist/listing-intel-universal-apple-darwin.sha256 --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,75 @@
+//! Core library for listing-intel.
+
+pub mod build;
+pub mod comps;
+pub mod error;
+pub mod offline;
+pub mod report;
+pub mod sources;
+pub mod town;
+pub mod types;
+
+pub use build::{
+    BuildCosts, BuildSource, BuildStack, Component, Contingency, CostLine, CostRange, OptionalLine,
+    OptionalSite, SiteItem, Tier, TierLine, TierTable, VALID_TIERS, Wages, build_stack,
+    build_stack_with, load_build_costs,
+};
+pub use comps::{
+    CompsOptions, CompsReport, CompsSource, CompsStats, CsvSource, DateWindow, Gap, LoadedComps,
+    analyze,
+};
+pub use error::{Error, Result};
+pub use offline::{
+    Bucket, BucketCounts, OfflineChecklist, OfflineItem, OfflineReport, Portal,
+    load_offline_checklist, offline_report,
+};
+pub use report::{
+    ReportData, ReportGap, ReportPaths, SourceRow, slug_from_address, zip_from_address,
+};
+pub use sources::doctor_full;
+pub use sources::fema::{FloodReport, GeoPoint, fema_query_url, parse_flood_body};
+pub use sources::fred::{FredHttp, FredTransport};
+pub use sources::ptt::{
+    FetchedArchive, PttHttp, PttLookup, PttTransport, canonical_zip_url, default_cache_dir,
+    fetch_year, format_span, normalize_span, ptt_url, transfers_for_span,
+};
+pub use sources::vcgi::{
+    DoctorCheck, HttpTransport, JsonResponse, Transport, VcgiClient, address_forms, doctor,
+    normalize_address,
+};
+pub use sources::zillow::{ZillowHttp, ZillowTransport};
+pub use town::assessor::{AssessorCard, AssessorSale, parse_assessor_card};
+pub use town::deed::{DeedReport, DeedRow, DeedStatus, parse_deed_paste};
+pub use town::grand_list::{GrandListLink, GrandListLinks, GrandListMatch, GrandListRow};
+pub use town::permits::{
+    PermitFile, PermitFolder, PermitProject, PermitQuery, PermitReport, PermitStatus,
+    parse_permit_page,
+};
+pub use town::tax::{TaxRates, annual_estimate, parse_rates};
+pub use town::{
+    TownConfig, TownHttp, TownRecord, TownSource, TownTransport, default_town_cache_dir,
+    lookup_town, not_configured_gap, town_config,
+};
+pub use types::{
+    Comp, MarketGap, MarketPoint, MarketReport, Parcel, ParcelReport, SourceRef, Transfer,
+};
+
+/// Returns the crate version.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Today's date in `YYYY-MM-DD`, stamped on every fetched market figure.
+pub fn retrieved_at_today() -> String {
+    chrono::Utc::now().date_naive().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version;
+
+    #[test]
+    fn version_is_0_2_0() {
+        assert_eq!(version(), "0.2.0");
+    }
+}

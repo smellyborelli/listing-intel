@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<propertyTransferReturns>
+  <formData>
+    <formHeader>
+      <receivedDate>2020-12-01</receivedDate>
+      <postedDate>2020-12-02</postedDate>
+      <DLN>DK 000000001</DLN>
+      <totalSellers>2</totalSellers>
+      <totalBuyers>2</totalBuyers>
+      <propertyLocationStreet>1 SAMPLE ROAD</propertyLocationStreet>
+      <propertyLocationCity>Exampleville</propertyLocationCity>
+      <closingDate>2020-11-18</closingDate>
+      <landSize>1.5</landSize>
+      <totalPricePaid>95000.0000</totalPricePaid>
+      <personalPropertyPricePaid>0.0000</personalPropertyPricePaid>
+      <realPropertyPricePaid>95000.0000</realPropertyPricePaid>
+      <parcelIDNo>000-000</parcelIDNo>
+      <grandListCategory>05</grandListCategory>
+      <span>99999910001</span>
+      <townCode>999</townCode>
+    </formHeader>
+    <sellerList>
+      <seller>
+        <index>1</index>
+        <DLN>DK 000000001</DLN>
+        <lastName>EXAMPLE</lastName>
+        <firstName>ALEX</firstName>
+        <initial>L</initial>
+      </seller>
+      <seller>
+        <index>2</index>
+        <DLN>DK 000000001</DLN>
+        <lastName>EXAMPLE</lastName>
+        <firstName>ROBIN</firstName>
+      </seller>
+    </sellerList>
+    <buyerList>
+      <buyer>
+        <index>1</index>
+        <DLN>DK 000000001</DLN>
+        <lastName>SAMPLE</lastName>
+        <firstName>JAMIE</firstName>
+      </buyer>
+      <buyer>
+        <index>2</index>
+        <DLN>DK 000000001</DLN>
+        <lastName>SAMPLE</lastName>
+        <firstName>CASEY</firstName>
+      </buyer>
+    </buyerList>
+  </formData>
+</propertyTransferReturns>

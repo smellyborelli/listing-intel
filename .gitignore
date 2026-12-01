@@ -1,0 +1,8 @@
+/target
+/dist/
+.cache/
+/reports/
+.DS_Store
+.env
+*.log
+/bin/

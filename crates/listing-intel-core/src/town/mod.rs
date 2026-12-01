@@ -1,0 +1,811 @@
+//! The town's own record: grand list assessment, prior year, and tax rates.
+
+pub mod assessor;
+pub mod deed;
+pub mod grand_list;
+pub mod permits;
+pub mod tax;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::report::{money, trim_number};
+use crate::sources::vcgi::DoctorCheck;
+use crate::types::Parcel;
+use grand_list::{GrandListMatch, GrandListRow};
+use tax::TaxRates;
+
+const TOWNS_TOML: &str = include_str!("../../data/towns.toml");
+
+/// One configured town adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TownConfig {
+    pub name: String,
+    pub listers_url: String,
+    pub tax_url: String,
+    /// First date the town's door-to-door index covers.
+    #[serde(default = "default_deed_index_from")]
+    pub deed_index_from: String,
+    /// Newest recording the portal's index publishes. This date lags today.
+    #[serde(default = "default_deed_index_thru")]
+    pub deed_index_thru: String,
+}
+
+fn default_deed_index_from() -> String {
+    "1980-01-01".to_string()
+}
+
+fn default_deed_index_thru() -> String {
+    "2026-10-07".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct TownsFile {
+    towns: Vec<TownConfig>,
+}
+
+/// One town source and the date it was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TownSource {
+    pub name: String,
+    pub url: String,
+    pub retrieved_at: String,
+}
+
+/// The assembled town record for one parcel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TownRecord {
+    pub town: String,
+    pub current: GrandListRow,
+    pub prior: Option<GrandListRow>,
+    pub rates: TaxRates,
+    pub class: String,
+    pub resident_estimate: Option<f64>,
+    pub nonresident_estimate: Option<f64>,
+    pub prior_tax: Option<f64>,
+    pub tax_delta_pct: Option<f64>,
+    pub assessed_delta_pct: Option<f64>,
+    pub conflicts: Vec<String>,
+    pub sources: Vec<TownSource>,
+}
+
+/// Minimal HTTP surface for the town pages and workbooks.
+pub trait TownTransport {
+    fn get_text(&self, url: &str) -> Result<String>;
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>>;
+}
+
+/// Production transport with a plain client user agent.
+pub struct TownHttp {
+    client: reqwest::blocking::Client,
+}
+
+impl TownHttp {
+    pub fn new() -> Result<Self> {
+        let client = reqwest::blocking::Client::builder()
+            .user_agent(concat!("listing-intel/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(Error::Client)?;
+        Ok(Self { client })
+    }
+}
+
+impl TownTransport for TownHttp {
+    fn get_text(&self, url: &str) -> Result<String> {
+        let bytes = self.get_bytes(url)?;
+        String::from_utf8(bytes).map_err(|error| Error::BadResponse {
+            url: url.to_string(),
+            message: error.to_string(),
+        })
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .map_err(|source| Error::Network {
+                url: url.to_string(),
+                source,
+            })?;
+        let status = response.status().as_u16();
+        if status >= 400 {
+            return Err(Error::Http {
+                status,
+                url: url.to_string(),
+            });
+        }
+        response
+            .bytes()
+            .map(|bytes| bytes.to_vec())
+            .map_err(|source| Error::Network {
+                url: url.to_string(),
+                source,
+            })
+    }
+}
+
+/// The configured adapter for a town, matched without case.
+pub fn town_config(name: &str) -> Option<TownConfig> {
+    let file: TownsFile = toml::from_str(TOWNS_TOML).ok()?;
+    file.towns
+        .into_iter()
+        .find(|town| town.name.eq_ignore_ascii_case(name.trim()))
+}
+
+/// The named gap used when a town has no adapter. The record is `None`; this
+/// sentence keeps the report honest about why.
+pub fn not_configured_gap(town: &str) -> String {
+    format!(
+        "No town adapter is configured for {town}. The pack contains no town assessment or tax."
+    )
+}
+
+/// `$HOME/.cache/listing-intel/town/{slug}`, never inside the repository.
+pub fn default_town_cache_dir(town: &str) -> PathBuf {
+    let slug = town
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let root = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    root.join(".cache/listing-intel/town").join(slug)
+}
+
+/// Fetch the configured town record. An unconfigured town returns `Ok(None)`.
+/// A fetch or parse failure returns an error that the report turns into a gap.
+pub fn lookup_town<T: TownTransport>(
+    transport: &T,
+    town: &str,
+    parcel: &Parcel,
+    cache_dir: &Path,
+    retrieved_at: &str,
+) -> Result<Option<TownRecord>> {
+    let Some(config) = town_config(town) else {
+        return Ok(None);
+    };
+
+    let suffix = grand_list::normalize_suffix(&parcel.span)
+        .ok_or_else(|| Error::TownGap(format!("SPAN {} has no five-digit suffix", parcel.span)))?;
+    let owner_hint = parcel.owner.as_deref();
+    let house_hint = house_number(&parcel.address);
+
+    let listers = transport.get_text(&config.listers_url)?;
+    let links = grand_list::parse_grand_list_links(&listers, &config.listers_url)?;
+
+    let current_path =
+        grand_list::ensure_download(transport, cache_dir, links.latest.year, &links.latest.url)?;
+    let current_rows = grand_list::parse_workbook(
+        &current_path,
+        links.latest.year,
+        &links.latest.url,
+        retrieved_at,
+    )?;
+    let (current, mut conflicts) =
+        match grand_list::find_by_suffix(&current_rows, &suffix, owner_hint, house_hint.as_deref())
+        {
+            GrandListMatch::Matched(matched) => {
+                let mut conflicts = Vec::new();
+                if let Some(conflict) = matched.conflict {
+                    conflicts.push(conflict);
+                }
+                (matched.row, conflicts)
+            }
+            GrandListMatch::Missing(message) => {
+                return Err(Error::TownGap(format!(
+                    "{} grand list: {message}",
+                    links.latest.year
+                )));
+            }
+        };
+
+    let prior = match &links.prior {
+        Some(link) => match load_prior(
+            transport,
+            cache_dir,
+            link,
+            &suffix,
+            owner_hint,
+            house_hint.as_deref(),
+            retrieved_at,
+        ) {
+            Ok(Some((row, conflict))) => {
+                if let Some(conflict) = conflict {
+                    conflicts.push(conflict);
+                }
+                Some(row)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                conflicts.push(format!(
+                    "{} grand list could not be read: {error}",
+                    link.year
+                ));
+                None
+            }
+        },
+        None => None,
+    };
+
+    conflicts.extend(vcgi_conflicts(parcel, &current));
+
+    let tax_html = transport.get_text(&config.tax_url)?;
+    let rates = tax::parse_rates(&tax_html, &config.tax_url)?;
+
+    let resident_estimate = current
+        .assessed
+        .map(|assessed| tax::annual_estimate(assessed, rates.resident));
+    let nonresident_estimate = current
+        .assessed
+        .map(|assessed| tax::annual_estimate(assessed, rates.nonresident));
+    let prior_tax = prior.as_ref().and_then(|row| row.total_tax);
+    let class = match prior.as_ref().and_then(|row| row.cat) {
+        Some(1) => "nonresident",
+        Some(2) => "resident",
+        _ => "unknown",
+    }
+    .to_string();
+    let tax_delta_pct = match class.as_str() {
+        "resident" => percent_delta(resident_estimate, prior_tax),
+        "nonresident" => percent_delta(nonresident_estimate, prior_tax),
+        _ => None,
+    };
+    let assessed_delta_pct = match (
+        current.assessed,
+        prior.as_ref().and_then(|row| row.assessed),
+    ) {
+        (Some(new), Some(old)) => percent_delta(Some(new as f64), Some(old as f64)),
+        _ => None,
+    };
+
+    let mut sources = vec![TownSource {
+        name: format!("Killington grand list {}", current.year),
+        url: current.source_url.clone(),
+        retrieved_at: current.retrieved_at.clone(),
+    }];
+    if let Some(prior) = &prior {
+        sources.push(TownSource {
+            name: format!("Killington grand list {}", prior.year),
+            url: prior.source_url.clone(),
+            retrieved_at: prior.retrieved_at.clone(),
+        });
+    }
+    sources.push(TownSource {
+        name: "Killington tax rates".to_string(),
+        url: rates.source_url.clone(),
+        retrieved_at: retrieved_at.to_string(),
+    });
+
+    Ok(Some(TownRecord {
+        town: config.name,
+        current,
+        prior,
+        rates,
+        class,
+        resident_estimate,
+        nonresident_estimate,
+        prior_tax,
+        tax_delta_pct,
+        assessed_delta_pct,
+        conflicts,
+        sources,
+    }))
+}
+
+fn load_prior<T: TownTransport>(
+    transport: &T,
+    cache_dir: &Path,
+    link: &grand_list::GrandListLink,
+    suffix: &str,
+    owner_hint: Option<&str>,
+    house_hint: Option<&str>,
+    retrieved_at: &str,
+) -> Result<Option<(GrandListRow, Option<String>)>> {
+    let path = grand_list::ensure_download(transport, cache_dir, link.year, &link.url)?;
+    let rows = grand_list::parse_workbook(&path, link.year, &link.url, retrieved_at)?;
+    match grand_list::find_by_suffix(&rows, suffix, owner_hint, house_hint) {
+        GrandListMatch::Matched(matched) => Ok(Some((matched.row, matched.conflict))),
+        GrandListMatch::Missing(message) => Err(Error::TownGap(message)),
+    }
+}
+
+fn vcgi_conflicts(parcel: &Parcel, current: &GrandListRow) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    if let (Some(vcgi), Some(town)) = (parcel.acres, current.acres)
+        && (vcgi - town).abs() > 0.01
+    {
+        conflicts.push(format!(
+            "Acreage mismatch: VCGI {} ac, town {} ac",
+            trim_number(vcgi),
+            trim_number(town)
+        ));
+    }
+    if let Some(assessed) = current.assessed.filter(|value| *value != 0) {
+        let town_value = money(assessed);
+        for (label, value) in [
+            ("land value", parcel.land_value),
+            ("improvement value", parcel.improvement_value),
+            ("total value", parcel.total_value),
+        ] {
+            if value == Some(0) {
+                conflicts.push(format!(
+                    "VCGI {label} is $0 while the town assessment is ${town_value}"
+                ));
+            }
+        }
+    }
+    conflicts
+}
+
+fn house_number(address: &str) -> Option<String> {
+    address
+        .split_whitespace()
+        .next()
+        .filter(|token| token.chars().all(|character| character.is_ascii_digit()))
+        .map(str::to_string)
+}
+
+fn percent_delta(current: Option<f64>, prior: Option<f64>) -> Option<f64> {
+    let current = current?;
+    let prior = prior?;
+    if prior == 0.0 {
+        return None;
+    }
+    Some(((current - prior) / prior * 1000.0).round() / 10.0)
+}
+
+// -- Saved-page HTML helpers -------------------------------------------------
+//
+// The paste-assisted sources are ASP.NET WebForms pages. Their element IDs are
+// stable, so a small tag scanner is enough. No HTTP client lives in this
+// module, and none of these helpers knows a source URL.
+
+/// Strip tags, decode the entities the pages use, and collapse whitespace.
+pub(crate) fn clean_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for character in raw.chars() {
+        match character {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            other if !in_tag => out.push(other),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text inside the element whose `id` attribute is exactly `id`.
+pub(crate) fn element_text(html: &str, id: &str) -> Option<String> {
+    let marker = format!("id=\"{id}\"");
+    let start = html.find(&marker)?;
+    let after = &html[start + marker.len()..];
+    let open_end = after.find('>')?;
+    let content = &after[open_end + 1..];
+    let close = content
+        .find("</span>")
+        .or_else(|| content.find("</td>"))
+        .or_else(|| content.find('<'))?;
+    non_empty(clean_text(&content[..close]))
+}
+
+/// The slice from the opening tag of `id` through its closing `</table>`.
+fn table_slice<'a>(html: &'a str, id: &str) -> Option<&'a str> {
+    let marker = format!("id=\"{id}\"");
+    let start = html.find(&marker)?;
+    let after = &html[start..];
+    let end = after.find("</table>")?;
+    Some(&after[..end])
+}
+
+/// Every table row as text cells. Header and footer rows are included.
+pub(crate) fn table_rows(html: &str, id: &str) -> Vec<Vec<String>> {
+    table_row_html(html, id)
+        .into_iter()
+        .map(table_cells)
+        .collect()
+}
+
+/// Every table row as its raw inner HTML. Header and footer rows are included.
+pub(crate) fn table_row_html<'a>(html: &'a str, id: &str) -> Vec<&'a str> {
+    let Some(slice) = table_slice(html, id) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let mut rest = slice;
+    while let Some(start) = rest.find("<tr") {
+        let after = &rest[start..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let row_html = &after[open_end + 1..];
+        let Some(close) = row_html.find("</tr>") else {
+            break;
+        };
+        rows.push(&row_html[..close]);
+        rest = &row_html[close + "</tr>".len()..];
+    }
+    rows
+}
+
+pub(crate) fn table_cells(row: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut rest = row;
+    loop {
+        let next_td = rest.find("<td").map(|index| (index, "</td>"));
+        let next_th = rest.find("<th").map(|index| (index, "</th>"));
+        let (start, close) = match (next_td, next_th) {
+            (Some(td), Some(th)) => {
+                if td.0 <= th.0 {
+                    td
+                } else {
+                    th
+                }
+            }
+            (Some(td), None) => td,
+            (None, Some(th)) => th,
+            (None, None) => break,
+        };
+        let after = &rest[start..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let content = &after[open_end + 1..];
+        let Some(close_at) = content.find(close) else {
+            break;
+        };
+        cells.push(clean_text(&content[..close_at]));
+        rest = &content[close_at + close.len()..];
+    }
+    cells
+}
+
+/// Parse the value of the `value` attribute on the input named `name`.
+pub(crate) fn input_value(html: &str, name: &str) -> Option<String> {
+    let marker = format!("name=\"{name}\"");
+    let start = html.find(&marker)?;
+    let after = &html[start + marker.len()..];
+    let value_start = after.find("value=\"")?;
+    let value = &after[value_start + "value=\"".len()..];
+    let end = value.find('"')?;
+    Some(value[..end].to_string())
+}
+
+/// Parse the first run of digits. `3 Bedrooms` becomes `3`.
+pub(crate) fn first_int(value: &str) -> Option<i64> {
+    let digits: String = value
+        .chars()
+        .skip_while(|character| !character.is_ascii_digit())
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+/// Parse a dollar figure. A leading `$` and thousands separators are allowed.
+pub(crate) fn parse_money(value: &str) -> Option<i64> {
+    let digits: String = value
+        .chars()
+        .filter(|character| character.is_ascii_digit() || *character == '-')
+        .collect();
+    if digits.is_empty() || digits == "-" {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+/// Parse a decimal number with optional thousands separators.
+pub(crate) fn parse_number(value: &str) -> Option<f64> {
+    let cleaned: String = value
+        .chars()
+        .filter(|character| character.is_ascii_digit() || *character == '.' || *character == '-')
+        .collect();
+    if cleaned.is_empty() || cleaned == "-" || cleaned == "." {
+        None
+    } else {
+        cleaned.parse().ok()
+    }
+}
+
+/// `999/999 10001` or `999-999-10001` becomes `999-999-10001`.
+pub(crate) fn normalize_span(value: &str) -> Option<String> {
+    let parts: Vec<&str> = value
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    Some(format!("{}-{}-{:0>5}", parts[0], parts[1], parts[2]))
+}
+
+/// `11/01/2019` becomes `2019-11-01`; ISO input is returned unchanged.
+pub(crate) fn normalize_date(value: &str) -> Option<String> {
+    let parts: Vec<&str> = value.split('/').collect();
+    if parts.len() == 3 && parts[0].len() <= 2 && parts[1].len() <= 2 && parts[2].len() == 4 {
+        let month = parts[0].parse::<u32>().ok()?;
+        let day = parts[1].parse::<u32>().ok()?;
+        return Some(format!("{}-{month:02}-{day:02}", parts[2]));
+    }
+    if parts.len() == 1 && value.len() == 10 && value.as_bytes()[4] == b'-' {
+        return Some(value.to_string());
+    }
+    None
+}
+
+fn non_empty(value: String) -> Option<String> {
+    if value.is_empty() { None } else { Some(value) }
+}
+
+/// Two `doctor --full` checks: the listers page carries a workbook link and the
+/// tax page parses into a rate block.
+pub fn doctor_town<T: TownTransport>(transport: &T) -> Vec<DoctorCheck> {
+    let Some(config) = town_config("KILLINGTON") else {
+        return Vec::new();
+    };
+    vec![
+        text_check(
+            "Killington grand list",
+            transport,
+            &config.listers_url,
+            |text| grand_list::parse_grand_list_links(text, &config.listers_url).map(|_| ()),
+        ),
+        text_check("Killington tax rates", transport, &config.tax_url, |text| {
+            tax::parse_rates(text, &config.tax_url).map(|_| ())
+        }),
+    ]
+}
+
+fn text_check<T, F>(name: &str, transport: &T, url: &str, check: F) -> DoctorCheck
+where
+    T: TownTransport,
+    F: Fn(&str) -> Result<()>,
+{
+    match transport.get_text(url) {
+        Ok(text) => match check(&text) {
+            Ok(()) => DoctorCheck {
+                name: name.to_string(),
+                status: Some(200),
+                ok: true,
+                error: None,
+            },
+            Err(error) => DoctorCheck {
+                name: name.to_string(),
+                status: Some(200),
+                ok: false,
+                error: Some(error.to_string()),
+            },
+        },
+        Err(Error::Http { status, .. }) => DoctorCheck {
+            name: name.to_string(),
+            status: Some(status),
+            ok: false,
+            error: Some(format!("HTTP {status}")),
+        },
+        Err(error) => DoctorCheck {
+            name: name.to_string(),
+            status: None,
+            ok: false,
+            error: Some(error.to_string()),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/town")
+            .join(name)
+    }
+
+    struct FakeTown {
+        listers: String,
+        tax: String,
+        downloads: Cell<usize>,
+    }
+
+    impl TownTransport for FakeTown {
+        fn get_text(&self, url: &str) -> Result<String> {
+            if url.contains("listers") {
+                Ok(self.listers.clone())
+            } else {
+                Ok(self.tax.clone())
+            }
+        }
+
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>> {
+            self.downloads.set(self.downloads.get() + 1);
+            Err(Error::BadInput("download disabled in test".to_string()))
+        }
+    }
+
+    fn fake() -> FakeTown {
+        FakeTown {
+            listers: r#"
+                <a href="https://example.test/2026.xlsx">2026 As Billed GRAND LIST</a>
+                <a href="https://example.test/2025.xlsx">2025 Killington Grand List</a>
+            "#
+            .to_string(),
+            tax: std::fs::read_to_string(fixture("tax-rates.html")).unwrap(),
+            downloads: Cell::new(0),
+        }
+    }
+
+    fn cache_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "listing-intel-town-test-{}-{test}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(
+            fixture("grand-list-2026.xlsx"),
+            dir.join("grand-list-2026.xlsx"),
+        )
+        .unwrap();
+        std::fs::copy(
+            fixture("grand-list-2025.xlsx"),
+            dir.join("grand-list-2025.xlsx"),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn parcel(span: &str, address: &str, owner: &str, acres: f64) -> Parcel {
+        Parcel {
+            span: span.to_string(),
+            town: "KILLINGTON".to_string(),
+            address: address.to_string(),
+            owner: Some(owner.to_string()),
+            acres: Some(acres),
+            land_value: Some(0),
+            improvement_value: Some(0),
+            total_value: Some(0),
+            gl_year: Some(2025),
+        }
+    }
+
+    #[test]
+    fn killington_is_configured_and_another_town_is_a_named_gap() {
+        assert_eq!(town_config("killington").unwrap().name, "KILLINGTON");
+        assert!(town_config("EXAMPLE").is_none());
+        assert!(not_configured_gap("EXAMPLE").contains("No town adapter"));
+        assert!(default_town_cache_dir("KILLINGTON").ends_with("town/killington"));
+    }
+
+    #[test]
+    fn assembles_parcel_a_with_prior_tax_and_the_nonresident_class() {
+        let dir = cache_dir("parcel-a");
+        let transport = fake();
+        let record = lookup_town(
+            &transport,
+            "KILLINGTON",
+            &parcel("999-999-10001", "1 TEST ROAD", "SAMPLE OWNER ONE", 1.0),
+            &dir,
+            "2026-12-01",
+        )
+        .unwrap()
+        .expect("record");
+
+        assert_eq!(record.current.year, 2026);
+        assert_eq!(record.current.assessed, Some(250_000));
+        assert_eq!(record.prior.as_ref().unwrap().assessed, Some(100_000));
+        assert_eq!(record.assessed_delta_pct, Some(150.0));
+        assert_eq!(record.resident_estimate, Some(2_500.0));
+        assert_eq!(record.nonresident_estimate, Some(2_250.0));
+        assert_eq!(record.prior_tax, Some(2_000.0));
+        assert_eq!(record.class, "nonresident");
+        assert_eq!(record.tax_delta_pct, Some(12.5));
+        assert_eq!(record.rates.fy, 2027);
+        assert!(
+            record
+                .conflicts
+                .iter()
+                .any(|conflict| conflict.contains("VCGI total value is $0"))
+        );
+        assert_eq!(transport.downloads.get(), 0);
+        assert_eq!(record.sources.len(), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn assembles_parcel_b_with_the_resident_class() {
+        let dir = cache_dir("parcel-b");
+        let transport = fake();
+        let record = lookup_town(
+            &transport,
+            "KILLINGTON",
+            &parcel("999-999-10002", "2 TEST ROAD", "SAMPLE OWNER TWO", 2.0),
+            &dir,
+            "2026-12-01",
+        )
+        .unwrap()
+        .expect("record");
+
+        assert_eq!(record.current.assessed, Some(400_000));
+        assert_eq!(record.prior.as_ref().unwrap().assessed, Some(200_000));
+        assert_eq!(record.assessed_delta_pct, Some(100.0));
+        assert_eq!(record.resident_estimate, Some(4_000.0));
+        assert_eq!(record.nonresident_estimate, Some(3_600.0));
+        assert_eq!(record.prior_tax, Some(4_000.0));
+        assert_eq!(record.class, "resident");
+        assert_eq!(record.tax_delta_pct, Some(0.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_span_suffix_is_a_named_town_gap() {
+        let dir = cache_dir("missing");
+        let transport = fake();
+        let error = lookup_town(
+            &transport,
+            "KILLINGTON",
+            &parcel("999-999-99999", "999 NOWHERE", "NOBODY", 0.1),
+            &dir,
+            "2026-12-01",
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, Error::TownGap(_)));
+        assert!(error.to_string().contains("99999"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn acreage_above_a_hundredth_is_a_conflict() {
+        let current = GrandListRow {
+            year: 2026,
+            owner: "SAMPLE".to_string(),
+            address: "1 TEST ROAD".to_string(),
+            parcel_no: "99-001".to_string(),
+            span_suffix: "10001".to_string(),
+            acres: Some(1.0),
+            assessed: Some(250_000),
+            homestead: Some(250_000),
+            cat: None,
+            total_tax: None,
+            source_url: String::new(),
+            retrieved_at: String::new(),
+        };
+        let conflicts = vcgi_conflicts(
+            &parcel("999-999-10001", "1 TEST ROAD", "SAMPLE OWNER ONE", 2.0),
+            &current,
+        );
+
+        assert!(
+            conflicts
+                .iter()
+                .any(|conflict| conflict.contains("Acreage mismatch"))
+        );
+    }
+}

@@ -1,0 +1,657 @@
+//! `report` — assemble the property research pack.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use listing_intel_core::sources::{fema, fred, zillow};
+use listing_intel_core::{
+    CompsOptions, CsvSource, DeedReport, Error, HttpTransport, MarketReport, PermitQuery,
+    PermitReport, PermitStatus, ReportData, ReportGap, Result, TownHttp, Transfer, VcgiClient,
+    analyze, build_stack, canonical_zip_url, default_cache_dir, default_town_cache_dir,
+    lookup_town, not_configured_gap, offline_report, parse_assessor_card, parse_deed_paste,
+    parse_permit_page, retrieved_at_today, slug_from_address, town_config, transfers_for_span,
+    zip_from_address,
+};
+
+use super::cards::WWDOCS_ORIGIN;
+
+/// Everything the `report` subcommand accepts.
+#[derive(Debug, Clone)]
+pub struct ReportArgs {
+    pub address: String,
+    pub town: Option<String>,
+    pub zip: Option<String>,
+    pub csv: Option<PathBuf>,
+    pub subject_sqft: Option<f64>,
+    pub sqft: Option<u32>,
+    pub tier: String,
+    pub ptt_year: Option<u16>,
+    pub assessor_paste: Option<PathBuf>,
+    pub permits_paste: Option<PathBuf>,
+    pub deed_paste: Option<PathBuf>,
+    pub no_town: bool,
+    pub out: Option<PathBuf>,
+    pub json: bool,
+}
+
+pub fn run(args: ReportArgs) -> Result<()> {
+    let address = args.address.trim().to_string();
+    if address.is_empty() {
+        return Err(Error::BadInput("--address is empty".to_string()));
+    }
+
+    let generated_at = retrieved_at_today();
+    let zip = zip_from_address(&address).or_else(|| {
+        args.zip
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    });
+    let mut gaps = Vec::new();
+
+    let parcel_client = VcgiClient::online(HttpTransport::new()?);
+    let mut parcel = None;
+    let mut parcel_retrieved_at = None;
+    let mut transfers = Vec::new();
+    let mut transfers_retrieved_at = None;
+    match parcel_client.parcel(&address, args.town.as_deref()) {
+        Ok(report) => {
+            parcel_retrieved_at = report
+                .sources
+                .first()
+                .map(|source| source.retrieved_at.clone());
+            transfers_retrieved_at = report
+                .sources
+                .last()
+                .map(|source| source.retrieved_at.clone());
+            parcel = Some(report.parcel);
+            transfers = report.transfers;
+        }
+        Err(error) => gaps.push(ReportGap {
+            section: "Subject".to_string(),
+            message: error.to_string(),
+        }),
+    }
+
+    let mut town = None;
+    if !args.no_town {
+        match parcel.as_ref() {
+            Some(parcel) => {
+                let town_transport = TownHttp::new()?;
+                let cache_dir = default_town_cache_dir(&parcel.town);
+                match lookup_town(
+                    &town_transport,
+                    &parcel.town,
+                    parcel,
+                    &cache_dir,
+                    &generated_at,
+                ) {
+                    Ok(Some(record)) => town = Some(record),
+                    Ok(None) => gaps.push(ReportGap {
+                        section: "Town assessment and tax".to_string(),
+                        message: not_configured_gap(&parcel.town),
+                    }),
+                    Err(error) => gaps.push(ReportGap {
+                        section: "Town assessment and tax".to_string(),
+                        message: error.to_string(),
+                    }),
+                }
+            }
+            None => gaps.push(ReportGap {
+                section: "Town assessment and tax".to_string(),
+                message: "No SPAN was resolved, so the town record was skipped.".to_string(),
+            }),
+        }
+    }
+
+    if let Some(gap) = zero_value_gap(
+        parcel.as_ref().and_then(|parcel| parcel.total_value),
+        town.as_ref().and_then(|record| record.current.assessed),
+    ) {
+        gaps.push(gap);
+    }
+
+    let mut ptt_url = None;
+    if let Some(year) = args.ptt_year {
+        match parcel.as_ref() {
+            Some(parcel) => {
+                let cache_dir = default_cache_dir();
+                match transfers_for_span(year, &parcel.span, &cache_dir) {
+                    Ok(lookup) => {
+                        ptt_url = Some(canonical_zip_url(year));
+                        for transfer in lookup.transfers {
+                            if !has_same_sale(&transfers, &transfer) {
+                                transfers.push(transfer);
+                            }
+                        }
+                    }
+                    Err(error) => gaps.push(ReportGap {
+                        section: "Sale history".to_string(),
+                        message: error.to_string(),
+                    }),
+                }
+            }
+            None => gaps.push(ReportGap {
+                section: "Sale history".to_string(),
+                message: format!("PTT year {year} was skipped: no SPAN was resolved"),
+            }),
+        }
+    }
+    transfers.sort_by(|left, right| right.close_date.cmp(&left.close_date));
+
+    let mut comps = None;
+    let mut comps_retrieved_at = None;
+    let csv_path = args.csv.as_ref().map(|path| path.display().to_string());
+    if let Some(csv) = &args.csv {
+        let source = CsvSource::new(csv.clone());
+        let options = CompsOptions {
+            subject_address: Some(address.clone()),
+            subject_sqft: args.subject_sqft,
+            months: None,
+            as_of: None,
+        };
+        match analyze(&source, &options) {
+            Ok(report) => {
+                comps = Some(report);
+                comps_retrieved_at = Some(generated_at.clone());
+            }
+            Err(error) => gaps.push(ReportGap {
+                section: "Comps".to_string(),
+                message: error.to_string(),
+            }),
+        }
+    } else {
+        gaps.push(missing_comps_gap());
+    }
+
+    let market = match &zip {
+        Some(zip) => {
+            let fred_transport = fred::FredHttp::new()?;
+            let fred_batch = fred::fetch_all(&fred_transport, &generated_at);
+            let zillow_transport = zillow::ZillowHttp::new()?;
+            let zillow_batch = zillow::fetch_all(
+                &zillow_transport,
+                zip,
+                &zillow::default_zillow_cache_dir(),
+                false,
+                &generated_at,
+            );
+            Some(MarketReport {
+                zip: zip.clone(),
+                points: fred_batch
+                    .points
+                    .iter()
+                    .chain(zillow_batch.points.iter())
+                    .cloned()
+                    .collect(),
+                gaps: fred_batch
+                    .gaps
+                    .iter()
+                    .chain(zillow_batch.gaps.iter())
+                    .cloned()
+                    .collect(),
+            })
+        }
+        None => {
+            gaps.push(ReportGap {
+                section: "Market".to_string(),
+                message: "no ZIP was found in the address and --zip was not given".to_string(),
+            });
+            None
+        }
+    };
+
+    let build = match args.sqft {
+        Some(sqft) => Some(build_stack(sqft, &args.tier, false, false)?),
+        None => None,
+    };
+
+    let flood_transport = HttpTransport::new()?;
+    let flood = match fema::flood_lookup(
+        &flood_transport,
+        &address,
+        args.town.as_deref(),
+        &generated_at,
+    ) {
+        Ok(flood) => Some(flood),
+        Err(error) => {
+            gaps.push(ReportGap {
+                section: "Flood".to_string(),
+                message: error.to_string(),
+            });
+            None
+        }
+    };
+
+    let offline = Some(offline_report(&address)?);
+
+    let assessor_paste = args.assessor_paste.as_deref().map(paste_name);
+    let assessor = match &args.assessor_paste {
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(html) => {
+                let span = parcel
+                    .as_ref()
+                    .map(|parcel| parcel.span.clone())
+                    .unwrap_or_default();
+                match parse_assessor_card(&html, &span) {
+                    Ok(card) => Some(card),
+                    Err(error) => {
+                        gaps.push(ReportGap {
+                            section: "Assessor card".to_string(),
+                            message: error.to_string(),
+                        });
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                gaps.push(ReportGap {
+                    section: "Assessor card".to_string(),
+                    message: format!("could not read {}: {error}", paste_name(path)),
+                });
+                None
+            }
+        },
+        None => {
+            gaps.push(ReportGap {
+                section: "Assessor card".to_string(),
+                message: "No saved VGSI card was supplied. Run `cards` and pass --assessor-paste."
+                    .to_string(),
+            });
+            None
+        }
+    };
+
+    let permits_paste = args.permits_paste.as_deref().map(paste_name);
+    let permits = match &args.permits_paste {
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(html) => {
+                let query = PermitQuery {
+                    span: parcel
+                        .as_ref()
+                        .map(|parcel| parcel.span.clone())
+                        .unwrap_or_default(),
+                    address: parcel.as_ref().map(|parcel| parcel.address.clone()),
+                    town: parcel.as_ref().map(|parcel| parcel.town.clone()),
+                };
+                match parse_permit_page(&html, query, WWDOCS_ORIGIN) {
+                    Ok(report) => Some(report),
+                    Err(error) => {
+                        gaps.push(ReportGap {
+                            section: "Permits and plans".to_string(),
+                            message: error.to_string(),
+                        });
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                gaps.push(ReportGap {
+                    section: "Permits and plans".to_string(),
+                    message: format!("could not read {}: {error}", paste_name(path)),
+                });
+                None
+            }
+        },
+        None => {
+            gaps.push(ReportGap {
+                section: "Permits and plans".to_string(),
+                message: "No saved WWDocs page was supplied. Run `cards` and pass --permits-paste."
+                    .to_string(),
+            });
+            None
+        }
+    };
+
+    let town_name = parcel
+        .as_ref()
+        .map(|parcel| parcel.town.clone())
+        .or_else(|| args.town.clone())
+        .unwrap_or_default();
+    let coverage = town_config(&town_name);
+    let (coverage_from, coverage_thru, deed_source) = match &coverage {
+        Some(config) => (
+            config.deed_index_from.clone(),
+            config.deed_index_thru.clone(),
+            format!("Cott RECORDhub ({} VT)", config.name),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            format!("Town clerk ({town_name})"),
+        ),
+    };
+
+    let deed_paste = args.deed_paste.as_deref().map(paste_name);
+    let deed = match &args.deed_paste {
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => match parse_deed_paste(&text) {
+                Ok(rows) if !rows.is_empty() => Some(DeedReport::queried(
+                    rows,
+                    coverage_from.clone(),
+                    coverage_thru.clone(),
+                    deed_source.clone(),
+                    generated_at.clone(),
+                )),
+                Ok(_) => {
+                    gaps.push(ReportGap {
+                        section: "Deed index".to_string(),
+                        message: format!(
+                            "The saved deed index at {} had no data rows. Check the paste.",
+                            paste_name(path)
+                        ),
+                    });
+                    None
+                }
+                Err(error) => {
+                    gaps.push(ReportGap {
+                        section: "Deed index".to_string(),
+                        message: error.to_string(),
+                    });
+                    None
+                }
+            },
+            Err(error) => {
+                gaps.push(ReportGap {
+                    section: "Deed index".to_string(),
+                    message: format!("could not read {}: {error}", paste_name(path)),
+                });
+                None
+            }
+        },
+        None => Some(DeedReport::not_queried(
+            coverage_from,
+            coverage_thru,
+            deed_source,
+            generated_at.clone(),
+        )),
+    };
+
+    let offline_notes = build_offline_notes(
+        &town_name,
+        permits.as_ref(),
+        latest_deed_book_page(&transfers).as_deref(),
+        &generated_at,
+    );
+
+    let data = ReportData {
+        address: address.clone(),
+        generated_at,
+        zip,
+        parcel,
+        parcel_retrieved_at,
+        town,
+        assessor,
+        assessor_paste,
+        permits,
+        permits_paste,
+        deed,
+        deed_paste,
+        transfers,
+        transfers_retrieved_at,
+        ptt_url,
+        comps,
+        comps_retrieved_at,
+        csv_path,
+        market,
+        build,
+        flood,
+        offline,
+        offline_notes,
+        gaps,
+    };
+
+    let out = args
+        .out
+        .unwrap_or_else(|| PathBuf::from("reports").join(slug_from_address(&address)));
+    let paths = data.write(&out)?;
+
+    if args.json {
+        println!(
+            "{}",
+            data.to_json_pretty()
+                .map_err(|error| Error::BadInput(error.to_string()))?
+        );
+        eprintln!("wrote {}", paths.markdown.display());
+        eprintln!("wrote {}", paths.html.display());
+        eprintln!("wrote {}", paths.json.display());
+        eprintln!("wrote {}", paths.sources.display());
+    } else {
+        println!("Wrote {}", paths.markdown.display());
+        println!("Wrote {}", paths.html.display());
+        println!("Wrote {}", paths.json.display());
+        println!("Wrote {}", paths.sources.display());
+    }
+
+    Ok(())
+}
+
+/// Notes under numbered offline items. Item 1 follows any parsed WWDocs report,
+/// in any town. The deed and grievance notes are Killington only: no other town
+/// has a RECORDhub tenant or this grievance calendar, so those items keep
+/// their normal route with no note.
+fn build_offline_notes(
+    town: &str,
+    permits: Option<&PermitReport>,
+    deed_book_page: Option<&str>,
+    generated_at: &str,
+) -> BTreeMap<u8, String> {
+    let mut notes = BTreeMap::new();
+
+    if let Some(permits) = permits {
+        let span = &permits.queried.span;
+        let note = match permits.status {
+            PermitStatus::NoneOnFile => format!(
+                "Checked via WWDocs on {generated_at}: no wastewater permit on file for SPAN {span}."
+            ),
+            PermitStatus::Found => {
+                let numbers = permits
+                    .projects
+                    .iter()
+                    .map(|project| project.project_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let numbers = if numbers.is_empty() {
+                    "not reported".to_string()
+                } else {
+                    numbers
+                };
+                let certificate = if permits
+                    .projects
+                    .iter()
+                    .any(|project| project.installation_certificate_present)
+                {
+                    "present"
+                } else {
+                    "absent"
+                };
+                format!(
+                    "Checked via WWDocs on {generated_at}: permit {numbers}; installation certificate {certificate}."
+                )
+            }
+        };
+        notes.insert(1, note);
+    }
+
+    if !town.eq_ignore_ascii_case("KILLINGTON") {
+        return notes;
+    }
+
+    if let Some(book_page) = deed_book_page {
+        notes.insert(
+            3,
+            format!(
+                "Deed {book_page} located. Boundary and monuments still require a licensed surveyor."
+            ),
+        );
+        notes.insert(
+            4,
+            format!(
+                "Deed index card issued for {book_page}. Easement text still requires the clerk or a title search."
+            ),
+        );
+    }
+
+    notes.insert(
+        15,
+        "2026 grievance window closed 2026-06-05. No per-parcel appeal list is published; confirm with listers@killingtontown.com."
+            .to_string(),
+    );
+    notes
+}
+
+fn latest_deed_book_page(transfers: &[Transfer]) -> Option<String> {
+    transfers
+        .iter()
+        .filter(|transfer| transfer.deed_book.is_some() && transfer.deed_page.is_some())
+        .max_by(|left, right| left.close_date.cmp(&right.close_date))
+        .map(|transfer| {
+            format!(
+                "{}/{}",
+                transfer.deed_book.as_deref().unwrap_or_default(),
+                transfer.deed_page.as_deref().unwrap_or_default()
+            )
+        })
+}
+
+fn missing_comps_gap() -> ReportGap {
+    ReportGap {
+        section: "Comps".to_string(),
+        message: "No MLS CSV was given, so no comps were read. Pass --csv to add the comp set."
+            .to_string(),
+    }
+}
+
+fn zero_value_gap(vcgi_total: Option<i64>, town_assessed: Option<i64>) -> Option<ReportGap> {
+    if vcgi_total != Some(0) {
+        return None;
+    }
+    match town_assessed {
+        Some(0) => Some(ReportGap {
+            section: "Subject".to_string(),
+            message: "VCGI and the town record both show 0; confirm the listed value with the town lister.".to_string(),
+        }),
+        Some(_) => None,
+        None => Some(ReportGap {
+            section: "Subject".to_string(),
+            message: "The grand list shows 0 for land and improvements. Confirm the listed value with the town lister.".to_string(),
+        }),
+    }
+}
+
+/// The paste path is reported by file name only; the full path would leak the
+/// operator's directory layout into the pack.
+fn paste_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "paste".to_string())
+}
+
+fn has_same_sale(transfers: &[Transfer], candidate: &Transfer) -> bool {
+    transfers.iter().any(|transfer| {
+        transfer.close_date == candidate.close_date && transfer.price == candidate.price
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_csv_adds_a_comps_gap() {
+        let gap = missing_comps_gap();
+
+        assert_eq!(gap.section, "Comps");
+        assert!(gap.message.contains("--csv"));
+        assert!(gap.message.contains("no comps"));
+    }
+
+    fn permit_fixture(name: &str, span: &str) -> PermitReport {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/town")
+            .join(name);
+        let html = std::fs::read_to_string(path).expect("fixture");
+        parse_permit_page(
+            &html,
+            PermitQuery {
+                span: span.to_string(),
+                address: None,
+                town: None,
+            },
+            "https://example.test",
+        )
+        .expect("permit report")
+    }
+
+    #[test]
+    fn a_no_permit_paste_notes_that_wwdocs_was_checked() {
+        let permits = permit_fixture("wwdocs-none.html", "999-999-10001");
+        let notes = build_offline_notes("KILLINGTON", Some(&permits), None, "2026-12-01");
+
+        let note = notes.get(&1).expect("item 1 note");
+        assert!(note.contains("Checked via WWDocs on 2026-12-01"));
+        assert!(note.contains("no wastewater permit on file"));
+        assert!(note.contains("SPAN 999-999-10001"));
+    }
+
+    #[test]
+    fn a_found_permit_paste_notes_the_number_and_certificate() {
+        let permits = permit_fixture("wwdocs-permit.html", "999-999-10002");
+        let notes = build_offline_notes("KILLINGTON", Some(&permits), None, "2026-12-01");
+
+        let note = notes.get(&1).expect("item 1 note");
+        assert!(note.contains("permit WW-9-9999"));
+        assert!(note.contains("installation certificate absent"));
+    }
+
+    #[test]
+    fn the_tax_appeal_note_is_killington_only() {
+        let killington = build_offline_notes("KILLINGTON", None, None, "2026-12-01");
+        let other_town = build_offline_notes("EXAMPLE", None, None, "2026-12-01");
+
+        assert!(
+            killington
+                .get(&15)
+                .is_some_and(|note| note.contains("2026-06-05"))
+        );
+        assert!(other_town.is_empty());
+    }
+
+    #[test]
+    fn a_non_killington_permit_paste_still_gets_the_wwdocs_note() {
+        let permits = permit_fixture("wwdocs-permit.html", "999-999-10002");
+        let notes = build_offline_notes("EXAMPLE", Some(&permits), None, "2026-12-01");
+
+        let note = notes.get(&1).expect("item 1 note");
+        assert!(note.contains("Checked via WWDocs on 2026-12-01"));
+        assert!(note.contains("permit WW-9-9999"));
+        assert!(!notes.contains_key(&15));
+    }
+
+    #[test]
+    fn a_zero_vcgi_value_is_suppressed_when_the_town_has_a_value() {
+        assert!(zero_value_gap(Some(0), Some(250_000)).is_none());
+        assert!(zero_value_gap(Some(1), None).is_none());
+        assert!(zero_value_gap(None, Some(0)).is_none());
+    }
+
+    #[test]
+    fn a_zero_on_both_sides_is_a_named_gap() {
+        let gap = zero_value_gap(Some(0), Some(0)).expect("gap");
+        assert_eq!(gap.section, "Subject");
+        assert!(gap.message.contains("VCGI and the town record both show 0"));
+
+        let gap = zero_value_gap(Some(0), None).expect("gap");
+        assert!(gap.message.contains("grand list shows 0"));
+    }
+
+    #[test]
+    fn paste_paths_are_reduced_to_the_file_name() {
+        assert_eq!(
+            paste_name(Path::new("/Users/someone/private/card.html")),
+            "card.html"
+        );
+        assert_eq!(paste_name(Path::new("")), "paste");
+    }
+}

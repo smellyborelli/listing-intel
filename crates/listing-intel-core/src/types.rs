@@ -1,0 +1,134 @@
+//! Stable data shapes shared by every layer of listing-intel.
+
+use serde::{Deserialize, Serialize};
+
+/// One parcel row from the Vermont grand list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Parcel {
+    pub span: String,
+    pub town: String,
+    pub address: String,
+    pub owner: Option<String>,
+    pub acres: Option<f64>,
+    pub land_value: Option<i64>,
+    pub improvement_value: Option<i64>,
+    pub total_value: Option<i64>,
+    pub gl_year: Option<i32>,
+}
+
+/// One property transfer row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transfer {
+    pub span: String,
+    pub close_date: Option<String>,
+    pub price: Option<f64>,
+    pub deed_book: Option<String>,
+    pub deed_page: Option<String>,
+    pub exemption: Option<String>,
+    pub property_category: Option<String>,
+    pub acres: Option<f64>,
+    /// `vcgi` or `ptt`. Every row names the layer it came from.
+    pub source: String,
+    /// The PTT return number (DLN in older files, returnID in newer files).
+    pub dln: Option<String>,
+    pub received_date: Option<String>,
+    pub posted_date: Option<String>,
+    pub street: Option<String>,
+    pub town: Option<String>,
+    pub real_property_price_paid: Option<f64>,
+    pub town_code: Option<String>,
+    pub parcel_id: Option<String>,
+    pub seller: Option<String>,
+    pub buyer: Option<String>,
+    pub sellers: Vec<String>,
+    pub buyers: Vec<String>,
+}
+
+/// One sold comp from the agent's MLS export.
+///
+/// `close_date` is normalized to `YYYY-MM-DD`. `close_price` is always present
+/// for a kept row; the zero row is counted and excluded before this shape is
+/// used. Optional fields stay `None` when the export or the row does not carry
+/// them, and are never invented.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comp {
+    pub address: String,
+    pub status: String,
+    pub close_date: Option<String>,
+    pub close_price: f64,
+    pub list_price: Option<f64>,
+    pub dom: Option<u32>,
+    pub beds: Option<f64>,
+    pub baths: Option<f64>,
+    pub sqft: Option<f64>,
+    pub year_built: Option<i32>,
+    pub lot_acres: Option<f64>,
+    /// The layer the row came from. `csv` in v0.1.
+    pub source: String,
+}
+
+/// Where a figure came from and when it was retrieved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceRef {
+    pub url: String,
+    pub retrieved_at: String,
+}
+
+/// Everything the parcel command returns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParcelReport {
+    pub parcel: Parcel,
+    pub transfers: Vec<Transfer>,
+    pub sources: Vec<SourceRef>,
+}
+
+impl ParcelReport {
+    /// Render the report as stable, pretty JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+}
+
+/// One dated market figure.
+///
+/// `value` is in the unit the metric reports: dollars for ZHVI, ZORI, and the
+/// median sale price; a rate percent for `MORTGAGE30US`; an index level for the
+/// HPI series; a count for inventory. `yoy_pct` is `None` when the source has no
+/// reading about twelve months earlier. `vintage` is the source file's
+/// `Last-Modified` date when the source reports one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarketPoint {
+    pub source: String,
+    pub metric: String,
+    pub geo: String,
+    pub date: String,
+    pub value: f64,
+    pub yoy_pct: Option<f64>,
+    pub source_url: String,
+    pub retrieved_at: String,
+    pub vintage: Option<String>,
+}
+
+/// One missing market reading, named rather than filled with a zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarketGap {
+    pub source: String,
+    pub metric: String,
+    pub geo: String,
+    pub message: String,
+}
+
+/// The stable JSON object for one market run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarketReport {
+    pub zip: String,
+    pub points: Vec<MarketPoint>,
+    pub gaps: Vec<MarketGap>,
+}
+
+impl MarketReport {
+    /// Render the report as stable, pretty JSON.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+}
