@@ -19,7 +19,7 @@ Copy this whole block into Antigravity after opening the folder:
 ```text
 Work in this folder. Read .agents/skills/listing-intel/SKILL.md and follow it.
 
-If `bin/listing-intel --version` does not print `listing-intel 0.3.1` or newer, run:
+If `bin/listing-intel --version` does not print `listing-intel 0.3.2` or newer, run:
 
 mkdir -p bin
 curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
@@ -32,7 +32,7 @@ recordhub.cottsystems.com.
 
 Ask me for one Vermont property address. Then run:
 
-bin/listing-intel report --address "<address>"
+bin/listing-intel report --address "<address>" --desktop
 
 Read the report and give me the deal sheet first, then the named gaps.
 
@@ -77,6 +77,7 @@ xattr -d com.apple.quarantine bin/listing-intel
 | `listing-intel offline --address ADDR` | List the 15 facts that are not on the net, with a route for each |
 | `listing-intel town --address ADDR` | Read the town grand list assessment and current tax rates |
 | `listing-intel cards --address ADDR` | Print the VGSI, WWDocs, and RECORDhub query cards |
+| `listing-intel report --address ADDR --desktop` | Write the pack to `~/Desktop/listing-intel-<slug>/` |
 | `listing-intel report --address ADDR --csv FILE --out DIR` | Assemble `report.md`, `report.html`, `data.json`, and `sources.csv` |
 | `listing-intel report --assessor-paste FILE` | Attach a saved VGSI assessor parcel page to the pack |
 | `listing-intel report --permits-paste FILE` | Attach a saved VTDEC WWDocs results or project page |
@@ -87,7 +88,7 @@ xattr -d com.apple.quarantine bin/listing-intel
 | `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed-index.pdf` |
 | `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
 
-The report also takes `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out`, it writes to `reports/<address-slug>/`.
+The report also takes `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out` or `--desktop`, it writes to `reports/<address-slug>/`.
 
 The four PDF flags copy files a person already saved. The tool never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`. Every pack writes `records/manifest.csv` with the columns `record,file,source,url,retrieved_at,status`; an unsupplied record is a `missing` row with a save instruction. The Markdown and HTML open with a ten-row deal sheet and carry a Records section with the manifest table and the applicable parcel, permit, deed, and survey links.
 

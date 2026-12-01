@@ -36,6 +36,8 @@ pub struct ReportArgs {
     pub deed_pdf: Option<PathBuf>,
     pub no_town: bool,
     pub out: Option<PathBuf>,
+    /// Write the pack to ~/Desktop/listing-intel-<slug>/.
+    pub desktop: bool,
     pub json: bool,
     pub offline: bool,
 }
@@ -55,10 +57,16 @@ pub fn run(args: ReportArgs) -> Result<()> {
             .map(str::to_string)
     });
     let mut gaps = Vec::new();
-    let out = args
-        .out
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("reports").join(slug_from_address(&address)));
+    let out = match (&args.out, args.desktop) {
+        (Some(out), false) => out.clone(),
+        (None, true) => desktop_pack_dir(&address)?,
+        (Some(_), true) => {
+            return Err(Error::BadInput(
+                "--out and --desktop are mutually exclusive".to_string(),
+            ));
+        }
+        (None, false) => PathBuf::from("reports").join(slug_from_address(&address)),
+    };
 
     let parcel_client = if args.offline {
         VcgiClient::with_fixtures(HttpTransport::new()?, fixtures_dir())
@@ -650,6 +658,20 @@ fn has_same_sale(transfers: &[Transfer], candidate: &Transfer) -> bool {
     })
 }
 
+fn desktop_pack_dir(address: &str) -> Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or_else(|| {
+            Error::BadInput("cannot find the home directory for --desktop".to_string())
+        })?;
+    Ok(pack_dir_in(Path::new(&home), address))
+}
+
+fn pack_dir_in(home: &Path, address: &str) -> PathBuf {
+    home.join("Desktop")
+        .join(format!("listing-intel-{}", slug_from_address(address)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,6 +695,16 @@ mod tests {
         assert_eq!(gap.section, "Comps");
         assert!(gap.message.contains("--csv"));
         assert!(gap.message.contains("no comps"));
+    }
+
+    #[test]
+    fn desktop_pack_dir_uses_the_address_slug() {
+        let dir = pack_dir_in(Path::new("/Users/test"), "3471 Route 4 Killington, VT");
+
+        assert_eq!(
+            dir,
+            PathBuf::from("/Users/test/Desktop/listing-intel-3471-route-4-killington-vt")
+        );
     }
 
     fn permit_fixture(name: &str, span: &str) -> PermitReport {

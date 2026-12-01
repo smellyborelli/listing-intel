@@ -9,7 +9,7 @@ description: Use when given a Vermont property address or asked for a listing pa
 
 - This skill is a local CLI. Do not use Tavily, Firecrawl, web search, or a
   browser to look up a property. If you are about to search the web, run
-  `bin/listing-intel report --address "<address>"` instead.
+  `bin/listing-intel report --address "<address>" --desktop` instead.
 - The only network calls are inside `bin/listing-intel`. Never fetch
   `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`.
 - The three paste links are for the person. Do not crawl or auto-fetch them.
@@ -32,8 +32,8 @@ The output is public-record research for planning. It is not an appraisal.
 
 If `bin/listing-intel` is missing, run Setup first. Then:
 
-1. Run `bin/listing-intel report --address "<address>"`.
-2. Read `reports/<address-slug>/report.md` and summarize the owner of record,
+1. Run `bin/listing-intel report --address "<address>" --desktop`.
+2. Read `~/Desktop/listing-intel-<address-slug>/report.md` and summarize the owner of record,
    acreage, assessed values, the annual tax at the prior class, the reappraisal
    change, sale history, flood zone, and the named gaps.
 3. Say what is missing and what would improve the pack: the MLS sold CSV export
@@ -45,7 +45,7 @@ Do not invent a sample address.
 ## Setup
 
 Run these four commands once, from the workspace folder. Skip the download only
-if `bin/listing-intel --version` prints `listing-intel 0.3.1 or newer`. Otherwise
+if `bin/listing-intel --version` prints `listing-intel 0.3.2 or newer`. Otherwise
 run the four commands.
 
 ```sh
@@ -55,7 +55,7 @@ chmod +x bin/listing-intel
 bin/listing-intel --version
 ```
 
-If `--version` prints listing-intel 0.3.1 or newer, setup is complete.
+If `--version` prints listing-intel 0.3.2 or newer, setup is complete.
 
 ## Workflow
 
@@ -114,7 +114,7 @@ build stack, and assemble the pack.
    `report --deed-paste`. The index is free; images are paid.
 
    ```sh
-   bin/listing-intel report --address "<address>" --assessor-paste card.html --permits-paste permits.html --deed-paste deed.tsv --out reports/
+   bin/listing-intel report --address "<address>" --assessor-paste card.html --permits-paste permits.html --deed-paste deed.tsv --desktop
    ```
 
    The offline list then marks what was checked and what remains manual.
@@ -146,7 +146,7 @@ build stack, and assemble the pack.
 8. Assemble the full pack.
 
    ```sh
-   bin/listing-intel report --address "<address>" --csv export.csv --subject-sqft <sqft> --sqft <sqft> --tier custom --out reports/
+   bin/listing-intel report --address "<address>" --csv export.csv --subject-sqft <sqft> --sqft <sqft> --tier custom --desktop
    ```
 
    Add `--ptt-year YYYY` for one year of the state Property Transfer Tax
@@ -182,7 +182,8 @@ section with the manifest table, the missing list, and the applicable links:
 Vermont Parcel Viewer, VGSI, WWDocs, RECORDhub, the town permit portal, and the
 Vermont Land Survey Library.
 
-Pass `--out DIR` to choose the directory. Without it the pack lands in
+Pass `--desktop` to write the pack to `~/Desktop/listing-intel-<address-slug>/`.
+Pass `--out DIR` to choose another directory. Without either, the pack lands in
 `reports/<address-slug>/` under the current folder. Open `report.html` in a
 browser to read or print it.
 

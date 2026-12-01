@@ -175,6 +175,9 @@ enum Command {
         /// Output directory. Defaults to reports/<address-slug>/.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Write the pack to ~/Desktop/listing-intel-<slug>/.
+        #[arg(long)]
+        desktop: bool,
         #[arg(long)]
         json: bool,
     },
@@ -279,6 +282,7 @@ fn run(cli: Cli) -> Result<()> {
             deed_pdf,
             no_town,
             out,
+            desktop,
             json,
         } => commands::report::run(ReportArgs {
             address,
@@ -298,6 +302,7 @@ fn run(cli: Cli) -> Result<()> {
             deed_pdf,
             no_town,
             out,
+            desktop,
             json,
             offline,
         }),
