@@ -8,8 +8,8 @@ use listing_intel_core::{
     CERTIFICATE_OF_OCCUPANCY_FILE, CompsOptions, CsvSource, DEED_FILE, DeedReport, Error,
     HttpTransport, MarketReport, PERMITS_FILE, ParcelLinks, PermitQuery, PermitReport,
     PermitStatus, RecordContext, RecordSources, RentalCsvSource, RentalsOptions, ReportData,
-    ReportGap, Result, SURVEY_FILE, TAX_BILL_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE,
-    ZONING_FILE, analyze, analyze_rentals, build_stack, canonical_zip_url, default_cache_dir,
+    ReportGap, Result, SURVEY_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE, ZONING_FILE,
+    analyze, analyze_rentals, build_stack, canonical_zip_url, default_cache_dir,
     default_town_cache_dir, lookup_town, not_configured_gap, offline_report, parse_assessor_card,
     parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today, slug_from_address,
     supplied_canonical, town_config, transfers_for_span, zip_from_address,
@@ -185,7 +185,11 @@ pub fn run(args: ReportArgs) -> Result<()> {
 
     let mut comps = None;
     let mut comps_retrieved_at = None;
-    let csv_path = args.csv.as_ref().map(|path| path.display().to_string());
+    let csv_path = args
+        .csv
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
     if let Some(csv) = &args.csv {
         let source = CsvSource::new(csv.clone());
         let options = CompsOptions {
@@ -213,7 +217,8 @@ pub fn run(args: ReportArgs) -> Result<()> {
     let rentals_csv_path = args
         .rentals_csv
         .as_ref()
-        .map(|path| path.display().to_string());
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
     if let Some(csv) = &args.rentals_csv {
         let source = RentalCsvSource::new(csv.clone());
         let options = RentalsOptions {
@@ -635,7 +640,6 @@ fn build_offline_notes(
     add_supplied(&mut notes, 4, DEED_FILE, supplied);
     add_supplied(&mut notes, 6, ZONING_FILE, supplied);
     add_supplied(&mut notes, 7, CERTIFICATE_OF_OCCUPANCY_FILE, supplied);
-    add_supplied(&mut notes, 15, TAX_BILL_FILE, supplied);
 
     notes
 }
@@ -878,7 +882,6 @@ mod tests {
         supplied.insert(PERMITS_FILE.to_string());
         supplied.insert(SURVEY_FILE.to_string());
         supplied.insert(ZONING_FILE.to_string());
-        supplied.insert(TAX_BILL_FILE.to_string());
 
         let notes = build_offline_notes("EXAMPLE", None, None, "2026-12-01", &supplied);
 
@@ -893,10 +896,6 @@ mod tests {
         assert_eq!(
             notes.get(&6).map(String::as_str),
             Some("Supplied: records/town/zoning.pdf")
-        );
-        assert_eq!(
-            notes.get(&15).map(String::as_str),
-            Some("Supplied: records/town/tax-bill.pdf")
         );
         assert!(!notes.contains_key(&7));
     }

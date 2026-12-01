@@ -19,7 +19,7 @@ Copy this whole block into Antigravity after opening the folder:
 ```text
 Work in this folder. Read .agents/skills/listing-intel/SKILL.md and follow it.
 
-If `bin/listing-intel --version` does not print `listing-intel 0.3.2` or newer, run:
+If `bin/listing-intel --version` does not print `listing-intel 0.4.0` or newer, run:
 
 mkdir -p bin
 curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
