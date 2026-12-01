@@ -45,7 +45,7 @@ Do not invent a sample address.
 ## Setup
 
 Run these four commands once, from the workspace folder. Skip the download only
-if `bin/listing-intel --version` prints `listing-intel 0.3.0 or newer`. Otherwise
+if `bin/listing-intel --version` prints `listing-intel 0.3.1 or newer`. Otherwise
 run the four commands.
 
 ```sh
@@ -55,7 +55,7 @@ chmod +x bin/listing-intel
 bin/listing-intel --version
 ```
 
-If `--version` prints listing-intel 0.3.0 or newer, setup is complete.
+If `--version` prints listing-intel 0.3.1 or newer, setup is complete.
 
 ## Workflow
 
