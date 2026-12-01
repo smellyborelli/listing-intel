@@ -23,8 +23,13 @@ If `bin/listing-intel --version` does not print `listing-intel 0.4.0` or newer, 
 
 mkdir -p bin
 curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
-chmod +x bin/listing-intel
+curl -fsSL -o bin/listing-intel-ocr https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-ocr-universal-apple-darwin
+chmod +x bin/listing-intel bin/listing-intel-ocr
 bin/listing-intel --version
+bin/listing-intel-ocr --version
+
+The version check covers the CLI. A missing OCR helper is a soft gap. The pack
+still builds, and documents are indexed without text.
 
 Do not use Tavily, Firecrawl, web search, or a browser to look up property data.
 The local CLI does the network work. Never fetch gis.vgsi.com, anrweb.vt.gov, or
@@ -53,16 +58,19 @@ Run these commands in the workspace folder:
 ```sh
 mkdir -p bin
 curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
-chmod +x bin/listing-intel
+curl -fsSL -o bin/listing-intel-ocr https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-ocr-universal-apple-darwin
+chmod +x bin/listing-intel bin/listing-intel-ocr
 bin/listing-intel --version
+bin/listing-intel-ocr --version
 ```
 
-Or run `bash scripts/install.sh [DIR]`. The script downloads the latest asset into `DIR/bin` and checks the version.
+Or run `bash scripts/install.sh [DIR]`. The script downloads the latest CLI and
+OCR helper into `DIR/bin` and checks both.
 
-If macOS blocks the binary, clear the quarantine flag:
+If macOS blocks a binary, clear the quarantine flag:
 
 ```sh
-xattr -d com.apple.quarantine bin/listing-intel
+xattr -d com.apple.quarantine bin/listing-intel bin/listing-intel-ocr
 ```
 
 ## Commands
@@ -84,6 +92,7 @@ xattr -d com.apple.quarantine bin/listing-intel
 | `listing-intel report --permits-paste FILE` | Attach a saved VTDEC WWDocs results or project page |
 | `listing-intel report --deed-paste FILE` | Attach RECORDhub deed index rows copied into a TSV or CSV |
 | `listing-intel report --records-dir DIR` | Copy saved records into the category tree |
+| `listing-intel report --no-ocr` | Skip text extraction for saved PDFs and images |
 | `listing-intel report --assessor-pdf FILE` | Copy a saved VGSI card to `records/assessor/assessor-card.pdf` |
 | `listing-intel report --permits-pdf FILE` | Copy a saved WWDocs project page to `records/permits/wwdocs-project.pdf` |
 | `listing-intel report --plans-dir DIR` | Copy every PDF in the folder to `records/permits/plans/` |
@@ -118,6 +127,14 @@ records/market/rentals.<ext>
 records/market/comps.<ext>
 records/other/<folder>/<file>
 ```
+
+Every saved PDF and image is also read, one page at a time. The text lands in
+`records/<category>/text/<record-slug>.txt`, starting with `--- page 1 ---`.
+Each text file adds a manifest row with source `text extract`, and the Records
+section adds `Text extracts: N files`. A scanned tax warrant or a town PDF
+becomes text this way. Pass `--no-ocr` to skip extraction. If
+`bin/listing-intel-ocr` is missing, the pack keeps the file and names one gap.
+The tool does not parse the town from the text. The text is the record.
 
 Use `--records-dir DIR` to copy one folder of saved files. The walk is recursive. The organizer reads each filename; case, spaces, and underscores do not matter. A top-level subfolder named for a category wins the category. A recognized filename sets the canonical record. One file becomes `records/<category>/<record>.<ext>`. Several files for one record keep their original names in `records/<category>/<record>/`. A file at the top level goes to `other/`. An unknown top-level subfolder goes to `other/<folder>/`. The tool copies only regular files, skips symlinks, and names an unreadable entry as a gap.
 

@@ -3,6 +3,7 @@
 pub mod build;
 pub mod comps;
 pub mod error;
+pub mod ocr;
 pub mod offline;
 pub mod rentals;
 pub mod report;
@@ -20,6 +21,7 @@ pub use comps::{
     analyze,
 };
 pub use error::{Error, Result};
+pub use ocr::{extract_text, helper_path};
 pub use offline::{
     Bucket, BucketCounts, OfflineChecklist, OfflineItem, OfflineReport, Portal,
     load_offline_checklist, offline_report,

@@ -39,6 +39,8 @@ pub struct ReportArgs {
     pub deed_pdf: Option<PathBuf>,
     /// Folder of saved records, copied into the matching categories.
     pub records_dir: Option<PathBuf>,
+    /// Skip text extraction for saved PDFs and images.
+    pub no_ocr: bool,
     pub no_town: bool,
     pub out: Option<PathBuf>,
     /// Write the pack to ~/Desktop/listing-intel-<slug>/.
@@ -491,6 +493,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
             plans_dir: args.plans_dir.clone(),
             deed_pdf: args.deed_pdf.clone(),
             records_dir: args.records_dir.clone(),
+            no_ocr: args.no_ocr,
         },
         &RecordContext {
             generated_at: generated_at.clone(),

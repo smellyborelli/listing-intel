@@ -44,18 +44,22 @@ Do not invent a sample address.
 
 ## Setup
 
-Run these four commands once, from the workspace folder. Skip the download only
-if `bin/listing-intel --version` prints `listing-intel 0.4.0 or newer`. Otherwise
-run the four commands.
+Run this block once, from the workspace folder. Skip the download only if both
+`bin/listing-intel --version` and `bin/listing-intel-ocr --version` print
+`0.4.0 or newer`. Otherwise run the block.
 
 ```sh
 mkdir -p bin
 curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
-chmod +x bin/listing-intel
+curl -fsSL -o bin/listing-intel-ocr https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-ocr-universal-apple-darwin
+chmod +x bin/listing-intel bin/listing-intel-ocr
 bin/listing-intel --version
+bin/listing-intel-ocr --version
 ```
 
-If `--version` prints listing-intel 0.4.0 or newer, setup is complete.
+If both commands print a version, setup is complete. If the OCR helper is
+missing, the pack still builds. The documents are indexed without text, and the
+pack names one Records gap.
 
 ## Workflow
 
@@ -213,6 +217,25 @@ records/market/rentals.<ext>
 records/market/comps.<ext>
 records/other/<folder>/<file>
 ```
+
+### Text extracts
+
+The pack also reads every saved PDF and image, one page at a time. A scanned tax
+warrant, a town PDF, or a photo becomes text:
+
+```
+records/<category>/text/<record-slug>.txt
+```
+
+The text file starts with `--- page 1 ---`, then the page text. Each file adds a
+manifest row with the same category, the label with `text` after it, source
+`text extract`, and status `present`. The Records table and `data.json` include
+those rows. The report adds `Text extracts: N files` under the table.
+
+Text extraction uses `bin/listing-intel-ocr`. If the helper is missing, the
+pack keeps the file, names one Records gap, and indexes the document without
+text. Pass `--no-ocr` to skip extraction. The tool does not parse the town or
+the text. Scanned warrants and PDFs become `records/<category>/text/*.txt`.
 
 - `assessor/` — the VGSI card.
 - `permits/` — the WWDocs project page, and `plans/` for approved plans.

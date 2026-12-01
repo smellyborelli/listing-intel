@@ -394,6 +394,38 @@ fn record_extension(name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// File types that the text helper reads.
+fn is_text_extension(name: &str) -> bool {
+    matches!(
+        record_extension(name).to_ascii_lowercase().as_str(),
+        "pdf" | "jpg" | "jpeg" | "png" | "tif" | "tiff" | "heic"
+    )
+}
+
+/// A path-safe text stem: lowercase, with each run of other characters turned
+/// into one `-`.
+fn text_slug(name: &str) -> String {
+    let stem = record_stem(name).to_lowercase();
+    let mut slug = String::new();
+    let mut separator = false;
+    for character in stem.chars() {
+        if character.is_alphanumeric() {
+            if separator && !slug.is_empty() {
+                slug.push('-');
+            }
+            separator = false;
+            slug.push(character);
+        } else {
+            separator = true;
+        }
+    }
+    if slug.is_empty() {
+        "record".to_string()
+    } else {
+        slug
+    }
+}
+
 /// One manifest row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordRow {
@@ -653,6 +685,8 @@ pub struct RecordSources {
     pub plans_dir: Option<PathBuf>,
     pub deed_pdf: Option<PathBuf>,
     pub records_dir: Option<PathBuf>,
+    /// Skip text extraction for saved PDFs and images.
+    pub no_ocr: bool,
 }
 
 /// Everything the manifest needs besides the files.
@@ -671,11 +705,39 @@ pub struct PreparedRecords {
     pub gaps: Vec<ReportGap>,
 }
 
+/// How the records import handles text extraction for this run.
+#[derive(Debug, Clone)]
+enum OcrMode {
+    /// `--no-ocr` was given.
+    Disabled,
+    /// No helper was found. Name one gap when the first file needs text.
+    Missing,
+    /// The helper to run.
+    Ready(PathBuf),
+}
+
 /// Copy the supplied records into `out_dir` and build the manifest rows.
 pub fn prepare_records(
     out_dir: &Path,
     sources: &RecordSources,
     context: &RecordContext,
+) -> Result<PreparedRecords> {
+    let mode = if sources.no_ocr {
+        OcrMode::Disabled
+    } else {
+        match crate::ocr::helper_path() {
+            Some(helper) => OcrMode::Ready(helper),
+            None => OcrMode::Missing,
+        }
+    };
+    prepare_records_with(out_dir, sources, context, mode)
+}
+
+fn prepare_records_with(
+    out_dir: &Path,
+    sources: &RecordSources,
+    context: &RecordContext,
+    ocr: OcrMode,
 ) -> Result<PreparedRecords> {
     let records_dir = out_dir.join(RECORDS_DIR);
     fs::create_dir_all(&records_dir)?;
@@ -684,6 +746,9 @@ pub fn prepare_records(
         out_dir,
         retrieved_at: &context.generated_at,
         links: &context.links,
+        ocr,
+        text_paths: BTreeSet::new(),
+        ocr_gap_emitted: false,
         rows: Vec::new(),
         missing: Vec::new(),
         gaps: Vec::new(),
@@ -754,6 +819,11 @@ struct RecordBuilder<'a> {
     out_dir: &'a Path,
     retrieved_at: &'a str,
     links: &'a ParcelLinks,
+    ocr: OcrMode,
+    /// Text paths already written for this pack.
+    text_paths: BTreeSet<String>,
+    /// True after the missing-helper gap was added once.
+    ocr_gap_emitted: bool,
     rows: Vec<RecordRow>,
     missing: Vec<MissingRecord>,
     gaps: Vec<ReportGap>,
@@ -779,16 +849,19 @@ impl RecordBuilder<'_> {
             return;
         }
         match fs::copy(path, &dest) {
-            Ok(_) => self.rows.push(RecordRow {
-                category: slot.category,
-                record: slot.stem.to_string(),
-                display: slot.display.to_string(),
-                file: slot.file.to_string(),
-                source: slot.source.to_string(),
-                url: url.to_string(),
-                retrieved_at: self.retrieved_at.to_string(),
-                status: RecordStatus::Present,
-            }),
+            Ok(_) => {
+                self.rows.push(RecordRow {
+                    category: slot.category,
+                    record: slot.stem.to_string(),
+                    display: slot.display.to_string(),
+                    file: slot.file.to_string(),
+                    source: slot.source.to_string(),
+                    url: url.to_string(),
+                    retrieved_at: self.retrieved_at.to_string(),
+                    status: RecordStatus::Present,
+                });
+                self.extract_text_for(&dest, &file_label(path), slot.category, slot.display);
+            }
             Err(error) => self.gaps.push(ReportGap {
                 section: "Records".to_string(),
                 message: format!(
@@ -960,6 +1033,7 @@ impl RecordBuilder<'_> {
                     retrieved_at: self.retrieved_at.to_string(),
                     status: RecordStatus::Present,
                 });
+                self.extract_text_for(&dest, &file_label(source), category, display);
                 true
             }
             Err(error) => {
@@ -973,6 +1047,85 @@ impl RecordBuilder<'_> {
                 false
             }
         }
+    }
+
+    /// Extract the text of one copied file into `records/<category>/text/`.
+    ///
+    /// A missing helper adds one gap for the whole pack, not one per file. A
+    /// failed file adds a gap that names that file.
+    fn extract_text_for(
+        &mut self,
+        copied: &Path,
+        source_name: &str,
+        category: RecordCategory,
+        display: &str,
+    ) {
+        if !is_text_extension(source_name) {
+            return;
+        }
+        let helper = match &self.ocr {
+            OcrMode::Disabled => return,
+            OcrMode::Missing => {
+                if !self.ocr_gap_emitted {
+                    self.ocr_gap_emitted = true;
+                    self.gaps.push(ReportGap {
+                        section: "Records".to_string(),
+                        message: "Text extraction helper not found; documents are indexed without text. Install bin/listing-intel-ocr.".to_string(),
+                    });
+                }
+                return;
+            }
+            OcrMode::Ready(helper) => helper.clone(),
+        };
+
+        let slug = text_slug(source_name);
+        let text_rel = self.unique_text_rel(category, &slug);
+        let text_path = self.out_dir.join(&text_rel);
+        if let Some(parent) = text_path.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            self.gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Could not create the text folder for {display}: {error}"),
+            });
+            return;
+        }
+
+        eprintln!("Extracting text: {} -> {text_rel}", file_label(copied));
+        match crate::ocr::extract_text(&helper, copied, &text_path) {
+            Ok(()) => {
+                let label = format!("{display} text");
+                self.text_paths.insert(text_rel.clone());
+                self.rows.push(RecordRow {
+                    category,
+                    record: label.clone(),
+                    display: label,
+                    file: text_rel,
+                    source: "text extract".to_string(),
+                    url: String::new(),
+                    retrieved_at: self.retrieved_at.to_string(),
+                    status: RecordStatus::Present,
+                });
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&text_path);
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Text extraction failed for {}: {error}", file_label(copied)),
+                });
+            }
+        }
+    }
+
+    fn unique_text_rel(&self, category: RecordCategory, slug: &str) -> String {
+        let folder = format!("{RECORDS_DIR}/{}/text", category.folder());
+        let mut suffix = 2;
+        let mut candidate = format!("{folder}/{slug}.txt");
+        while self.text_paths.contains(&candidate) || self.out_dir.join(&candidate).exists() {
+            candidate = format!("{folder}/{slug}-{suffix}.txt");
+            suffix += 1;
+        }
+        candidate
     }
 
     fn category_url(&self, category: RecordCategory) -> &str {
@@ -1351,6 +1504,8 @@ fn csv_error(error: csv::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     fn temp_dir(test: &str) -> PathBuf {
@@ -1406,6 +1561,50 @@ mod tests {
                 ..RecordSources::default()
             },
             &context(example_links(), 0),
+        )
+        .expect("prepare records");
+        (dir, out, prepared)
+    }
+
+    /// Write a shell script that stands in for the native helper.
+    fn stub_helper(dir: &Path, script: &str) -> PathBuf {
+        let path = dir.join("listing-intel-ocr");
+        fs::write(&path, script).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).unwrap();
+        path
+    }
+
+    fn text_stub(dir: &Path) -> PathBuf {
+        stub_helper(dir, "#!/bin/sh\nprintf 'OCR TEXT\\n' > \"$2\"\n")
+    }
+
+    /// Like `prepare_files`, but with an explicit OCR mode.
+    fn prepare_files_with_ocr(
+        test: &str,
+        files: &[&str],
+        ocr: OcrMode,
+    ) -> (PathBuf, PathBuf, PreparedRecords) {
+        let dir = temp_dir(test);
+        let saved = dir.join("saved");
+        for file in files {
+            let path = saved.join(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, b"record").unwrap();
+        }
+
+        let out = dir.join("pack");
+        let prepared = prepare_records_with(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+            ocr,
         )
         .expect("prepare records");
         (dir, out, prepared)
@@ -2011,6 +2210,7 @@ mod tests {
                 plans_dir: Some(plans),
                 deed_pdf: Some(deed),
                 records_dir: None,
+                no_ocr: true,
             },
             &context(example_links(), 0),
         )
@@ -2097,6 +2297,213 @@ mod tests {
         assert!(supplied.contains(SURVEY_FILE));
         assert!(supplied.contains(WELL_LOG_FILE));
         assert!(!supplied.contains(ZONING_FILE));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copied_pdf_gets_a_text_file_and_a_manifest_row() {
+        let dir = temp_dir("ocr-row");
+        let helper = text_stub(&dir);
+        let town = dir.join("saved/town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(town.join("tax-warrant.pdf"), b"record").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records_with(
+            &out,
+            &RecordSources {
+                records_dir: Some(dir.join("saved")),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+            OcrMode::Ready(helper),
+        )
+        .expect("prepare records");
+
+        assert_eq!(
+            fs::read_to_string(out.join("records/town/text/tax-warrant.txt")).unwrap(),
+            "OCR TEXT\n"
+        );
+        assert!(prepared.report.rows.iter().any(|row| {
+            row.category == RecordCategory::Town
+                && row.record == "Tax warrant text"
+                && row.display == "Tax warrant text"
+                && row.file == "records/town/text/tax-warrant.txt"
+                && row.source == "text extract"
+                && row.status == RecordStatus::Present
+        }));
+        let manifest = prepared.report.manifest_csv_string().expect("manifest");
+        assert!(manifest.contains(
+            "town,Tax warrant text,records/town/text/tax-warrant.txt,text extract,,2026-12-01,present"
+        ));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn no_ocr_skips_text_extraction() {
+        let dir = temp_dir("ocr-disabled");
+        let town = dir.join("saved/town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(town.join("tax-warrant.pdf"), b"record").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(dir.join("saved")),
+                no_ocr: true,
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert!(
+            !prepared
+                .report
+                .rows
+                .iter()
+                .any(|row| row.source == "text extract")
+        );
+        assert!(!out.join("records/town/text").exists());
+        assert!(
+            !prepared
+                .gaps
+                .iter()
+                .any(|gap| { gap.message.contains("Text extraction helper not found") })
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_helper_adds_one_gap_for_all_files() {
+        let (dir, out, prepared) = prepare_files_with_ocr(
+            "ocr-missing",
+            &["town/tax-warrant.pdf", "town/tax-bill-2026.pdf"],
+            OcrMode::Missing,
+        );
+
+        let missing: Vec<_> = prepared
+            .gaps
+            .iter()
+            .filter(|gap| {
+                gap.message
+                    == "Text extraction helper not found; documents are indexed without text. Install bin/listing-intel-ocr."
+            })
+            .collect();
+        assert_eq!(missing.len(), 1);
+        assert!(
+            !prepared
+                .report
+                .rows
+                .iter()
+                .any(|row| row.source == "text extract")
+        );
+        assert!(!out.join("records/town/text").exists());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_name_with_spaces_gets_a_clean_slug() {
+        let dir = temp_dir("ocr-slug");
+        let helper = text_stub(&dir);
+        let town = dir.join("saved/town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(town.join("tax warrant 2026.pdf"), b"record").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records_with(
+            &out,
+            &RecordSources {
+                records_dir: Some(dir.join("saved")),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+            OcrMode::Ready(helper),
+        )
+        .expect("prepare records");
+
+        assert!(out.join("records/town/text/tax-warrant-2026.txt").is_file());
+        assert!(prepared.report.rows.iter().any(|row| {
+            row.source == "text extract" && row.file == "records/town/text/tax-warrant-2026.txt"
+        }));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_text_slug_collision_gets_a_suffix() {
+        let dir = temp_dir("ocr-collision");
+        let helper = text_stub(&dir);
+        let saved = dir.join("saved/town");
+        fs::create_dir_all(saved.join("a")).unwrap();
+        fs::create_dir_all(saved.join("b")).unwrap();
+        fs::write(saved.join("a/warrant.pdf"), b"record").unwrap();
+        fs::write(saved.join("b/warrant.pdf"), b"record").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records_with(
+            &out,
+            &RecordSources {
+                records_dir: Some(dir.join("saved")),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+            OcrMode::Ready(helper),
+        )
+        .expect("prepare records");
+
+        assert!(out.join("records/town/text/warrant.txt").is_file());
+        assert!(out.join("records/town/text/warrant-2.txt").is_file());
+        assert_eq!(
+            prepared
+                .report
+                .rows
+                .iter()
+                .filter(|row| row.source == "text extract")
+                .count(),
+            2
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_extraction_is_a_named_gap() {
+        let dir = temp_dir("ocr-failure");
+        let helper = stub_helper(&dir, "#!/bin/sh\necho boom >&2\nexit 1\n");
+        let town = dir.join("saved/town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(town.join("tax-warrant.pdf"), b"record").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records_with(
+            &out,
+            &RecordSources {
+                records_dir: Some(dir.join("saved")),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+            OcrMode::Ready(helper),
+        )
+        .expect("prepare records");
+
+        assert!(prepared.gaps.iter().any(|gap| {
+            gap.message
+                .contains("Text extraction failed for tax-warrant.pdf")
+        }));
+        assert!(!out.join("records/town/text/tax-warrant.txt").exists());
+        assert!(
+            !prepared
+                .report
+                .rows
+                .iter()
+                .any(|row| row.source == "text extract")
+        );
 
         let _ = fs::remove_dir_all(dir);
     }

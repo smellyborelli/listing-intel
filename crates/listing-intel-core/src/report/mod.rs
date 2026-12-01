@@ -1255,6 +1255,16 @@ mod tests {
                     retrieved_at: "2026-11-30".to_string(),
                     status: RecordStatus::Missing,
                 },
+                RecordRow {
+                    category: RecordCategory::Town,
+                    record: "Tax warrant text".to_string(),
+                    display: "Tax warrant text".to_string(),
+                    file: "records/town/text/tax-warrant.txt".to_string(),
+                    source: "text extract".to_string(),
+                    url: String::new(),
+                    retrieved_at: "2026-11-30".to_string(),
+                    status: RecordStatus::Present,
+                },
             ],
             missing: vec![
                 MissingRecord {
@@ -1889,6 +1899,23 @@ mod tests {
         let town = section.find("| Town |").expect("town row");
 
         assert!(assessor < permits && permits < deed && deed < town);
+    }
+
+    #[test]
+    fn the_records_table_lists_text_extracts_and_their_count() {
+        let markdown = markdown::render(&data());
+        let start = markdown.find("## Records").expect("records");
+        let end = markdown.find("### Links").expect("links");
+        let section = &markdown[start..end];
+
+        assert!(section.contains(
+            "| Town | Tax warrant text | records/town/text/tax-warrant.txt | text extract | present |"
+        ));
+        assert!(section.contains("Text extracts: 1 files"));
+
+        let html = html::render(&data());
+        assert!(html.contains("Tax warrant text"));
+        assert!(html.contains("<p>Text extracts: 1 files</p>"));
     }
 
     #[test]

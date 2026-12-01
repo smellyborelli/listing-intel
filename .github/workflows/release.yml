@@ -20,6 +20,13 @@ jobs:
         run: cargo build --release --locked --target aarch64-apple-darwin
       - name: Build x86_64
         run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Build OCR helper
+        run: |
+          bash scripts/build-ocr.sh
+          mkdir -p dist
+          cp bin/listing-intel-ocr dist/listing-intel-ocr-universal-apple-darwin
+          lipo -info dist/listing-intel-ocr-universal-apple-darwin
+          shasum -a 256 dist/listing-intel-ocr-universal-apple-darwin > dist/listing-intel-ocr-universal-apple-darwin.sha256
       - name: Create universal binary
         run: |
           mkdir -p dist
@@ -30,6 +37,6 @@ jobs:
           lipo -info dist/listing-intel-universal-apple-darwin
           shasum -a 256 dist/listing-intel-universal-apple-darwin > dist/listing-intel-universal-apple-darwin.sha256
       - name: Create release
-        run: gh release create "$GITHUB_REF_NAME" dist/listing-intel-universal-apple-darwin dist/listing-intel-universal-apple-darwin.sha256 --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/listing-intel-universal-apple-darwin dist/listing-intel-universal-apple-darwin.sha256 dist/listing-intel-ocr-universal-apple-darwin dist/listing-intel-ocr-universal-apple-darwin.sha256 --generate-notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

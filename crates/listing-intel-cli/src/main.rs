@@ -187,6 +187,9 @@ enum Command {
         /// Folder of saved records, copied into the matching category folders.
         #[arg(long)]
         records_dir: Option<PathBuf>,
+        /// Do not extract text from saved PDFs and images.
+        #[arg(long)]
+        no_ocr: bool,
         /// Skip the town grand list and tax record.
         #[arg(long)]
         no_town: bool,
@@ -309,6 +312,7 @@ fn run(cli: Cli) -> Result<()> {
             plans_dir,
             deed_pdf,
             records_dir,
+            no_ocr,
             no_town,
             out,
             desktop,
@@ -331,6 +335,7 @@ fn run(cli: Cli) -> Result<()> {
             plans_dir,
             deed_pdf,
             records_dir,
+            no_ocr,
             no_town,
             out,
             desktop,

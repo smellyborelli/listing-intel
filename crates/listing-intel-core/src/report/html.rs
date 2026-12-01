@@ -117,6 +117,12 @@ fn section_records(out: &mut String, data: &ReportData) {
                 &["Category", "Record", "File", "Source", "Status"],
                 rows,
             );
+            let text_extracts = records
+                .rows
+                .iter()
+                .filter(|row| row.source == "text extract")
+                .count();
+            let _ = writeln!(out, "<p>Text extracts: {text_extracts} files</p>");
 
             if records.missing.is_empty() {
                 out.push_str("<p><strong>Missing:</strong> none.</p>\n");
