@@ -24,6 +24,11 @@ records.
   tax, deed, permits, or flood.
 - A web search may find the listing page and the official town site. Copy a
   value from the page, never from a search snippet.
+- Browser pages are the expensive part. Use the browser only when the page
+  needs a form, a login, or live JavaScript. Static pages and PDFs: direct page
+  read or download; no browser tab.
+- No screenshots unless the file cannot be saved as PDF or HTML. Never
+  screenshot a list, a search result, or a PDF. Close the tab when saved.
 - A missing value is a gap. Never fill it.
 
 ## Install
@@ -46,17 +51,27 @@ bin/listing-intel report --address "<address>" --desktop
 bin/listing-intel cards --address "<address>"
 ```
 
-The report's last line is `Pack: <path>`. Open that folder. Read `report.md`.
+The report's last line is `Pack: <path>`. Open that folder. Read the Deal
+sheet, Subject, Records, and Town documents sections of `report.md`; do not
+read the full text files, the OCR text, or the PDFs.
 
 ## Records
 
 Do not present the pack as complete while `Records` reads `0 present` and a
 card exists. Run this loop first.
 
-1. Open each `cards` link in the browser.
-2. Search the SPAN or the address on the site.
-3. Save the page as PDF, or as HTML for the paste flags.
-4. Save plan PDFs into `plans/`.
+- Static town, lister, clerk, planning, and MLS pages and PDFs: direct page
+  read or download. No browser. One search for the official page; take the
+  latest file; stop.
+- The three restricted hosts: one browser subagent per page. Exact URL; fill
+  the form; save the result; stop. No screenshots, no site exploration.
+- A RECORDhub login or payment is the person's; ask and name the blocker.
+
+1. Town site: download the latest grand list, tax rates, tax bill, zoning, and
+   lister card.
+2. WWDocs: browser, SPAN search, save the project page and the plan PDFs.
+3. VGSI: browser, parcel page, save the card.
+4. Town clerk: download the deed index or land-records page.
 5. Put the files in `records/` with these names, then rerun.
 
 ```sh
@@ -83,8 +98,8 @@ bids.pdf
 
 If the town has no VGSI card or no RECORDhub tenant, search the official town
 site for the lister's property card and the clerk's land records, and save
-those. If a site needs a login or payment, ask the person for the file and name
-the blocker in the pack.
+those with a direct download. If a site needs a login or payment, ask the
+person for the file and name the blocker in the pack.
 
 ## Chat
 
