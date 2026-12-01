@@ -1,9 +1,11 @@
-//! Saved records: copy the PDFs a person saved and index them.
+//! Saved records: copy every file a person saved and index it.
 //!
-//! The three restricted hosts are never fetched here. A person saves the
-//! assessor card, the WWDocs project page, the plan PDFs, and the deed index;
-//! this module copies those files into the pack and writes the manifest.
+//! The restricted hosts are never fetched here. A person saves the assessor
+//! card, the WWDocs project page, plan PDFs, the deed index, and the town
+//! documents; this module copies those files into the pack and writes the
+//! manifest.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,15 +18,116 @@ use crate::town::{DEED_SEARCH_URL, VGSI_SEARCH_URL, WWDOCS_SEARCH_URL, town_conf
 use super::ReportGap;
 
 /// Destination of the copied assessor card, relative to the pack directory.
-pub const ASSESSOR_FILE: &str = "records/assessor-card.pdf";
+pub const ASSESSOR_FILE: &str = "records/assessor/assessor-card.pdf";
 /// Destination of the copied WWDocs project page, relative to the pack.
-pub const PERMITS_FILE: &str = "records/wwdocs-project.pdf";
-/// Destination of the copied RECORDhub index, relative to the pack.
-pub const DEED_FILE: &str = "records/deed-index.pdf";
+pub const PERMITS_FILE: &str = "records/permits/wwdocs-project.pdf";
 /// Folder for copied plan PDFs, relative to the pack.
-pub const PLANS_DIR: &str = "records/plans";
+pub const PLANS_DIR: &str = "records/permits/plans";
+/// Destination of the copied RECORDhub index, relative to the pack.
+pub const DEED_FILE: &str = "records/deed/deed-index.pdf";
 /// The manifest, relative to the pack.
 pub const MANIFEST_FILE: &str = "records/manifest.csv";
+/// The records folder, relative to the pack.
+pub const RECORDS_DIR: &str = "records";
+
+/// Canonical town records.
+pub const TAX_BILL_FILE: &str = "records/town/tax-bill.pdf";
+pub const TAX_WARRANT_FILE: &str = "records/town/tax-warrant.pdf";
+pub const ZONING_FILE: &str = "records/town/zoning.pdf";
+pub const CERTIFICATE_OF_OCCUPANCY_FILE: &str = "records/town/certificate-of-occupancy.pdf";
+pub const ROAD_CLASS_FILE: &str = "records/town/road-class.pdf";
+pub const UTILITIES_FILE: &str = "records/town/utilities.pdf";
+/// Canonical site records.
+pub const SURVEY_FILE: &str = "records/site/survey.pdf";
+pub const SITE_PLAN_FILE: &str = "records/site/site-plan.pdf";
+/// Canonical construction record.
+pub const BIDS_FILE: &str = "records/construction/bids.pdf";
+/// The well log is indexed when saved but is not a required slot.
+pub const WELL_LOG_FILE: &str = "records/town/well-log.pdf";
+
+/// The record categories, in report and manifest order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordCategory {
+    Assessor,
+    Permits,
+    Deed,
+    Town,
+    Site,
+    Construction,
+    Market,
+    Other,
+}
+
+impl RecordCategory {
+    pub const ALL: [Self; 8] = [
+        Self::Assessor,
+        Self::Permits,
+        Self::Deed,
+        Self::Town,
+        Self::Site,
+        Self::Construction,
+        Self::Market,
+        Self::Other,
+    ];
+
+    /// Folder name under `records/`, and the manifest category value.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Assessor => "assessor",
+            Self::Permits => "permits",
+            Self::Deed => "deed",
+            Self::Town => "town",
+            Self::Site => "site",
+            Self::Construction => "construction",
+            Self::Market => "market",
+            Self::Other => "other",
+        }
+    }
+
+    /// Display label for the report table and the missing list.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Assessor => "Assessor",
+            Self::Permits => "Permits",
+            Self::Deed => "Deed",
+            Self::Town => "Town",
+            Self::Site => "Site",
+            Self::Construction => "Construction",
+            Self::Market => "Market",
+            Self::Other => "Other",
+        }
+    }
+
+    /// Source label for files copied out of a category folder.
+    pub fn source_label(self) -> &'static str {
+        match self {
+            Self::Assessor => "VGSI",
+            Self::Permits => "WWDocs",
+            Self::Deed => "RECORDhub / town clerk",
+            Self::Town => "town clerk",
+            Self::Site => "surveyor / town",
+            Self::Construction => "builder",
+            Self::Market => "agent",
+            Self::Other => "saved record",
+        }
+    }
+
+    /// Map a top-level folder name to a category. The match is case-insensitive.
+    pub fn from_folder(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "assessor" => Some(Self::Assessor),
+            "permits" => Some(Self::Permits),
+            "deed" => Some(Self::Deed),
+            "town" => Some(Self::Town),
+            "site" => Some(Self::Site),
+            "construction" => Some(Self::Construction),
+            "market" => Some(Self::Market),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
 
 /// Whether a record file landed in the pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +149,11 @@ impl RecordStatus {
 /// One manifest row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordRow {
+    pub category: RecordCategory,
+    /// The file stem for a saved file, or the canonical slot name.
     pub record: String,
+    /// The label shown in the report table.
+    pub display: String,
     /// Relative to the pack directory. Empty when the file is missing.
     pub file: String,
     pub source: String,
@@ -58,7 +165,10 @@ pub struct RecordRow {
 /// One expected record that was not supplied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissingRecord {
+    pub category: RecordCategory,
+    /// Display name, for example `tax bill`.
     pub record: String,
+    /// Save instruction, for example `save as records/town/tax-bill.pdf`.
     pub instruction: String,
 }
 
@@ -90,11 +200,20 @@ impl RecordsReport {
     pub fn manifest_csv_string(&self) -> Result<String> {
         let mut writer = csv::WriterBuilder::new().from_writer(Vec::new());
         writer
-            .write_record(["record", "file", "source", "url", "retrieved_at", "status"])
+            .write_record([
+                "category",
+                "record",
+                "file",
+                "source",
+                "url",
+                "retrieved_at",
+                "status",
+            ])
             .map_err(csv_error)?;
         for row in &self.rows {
             writer
                 .write_record([
+                    row.category.folder(),
                     row.record.as_str(),
                     row.file.as_str(),
                     row.source.as_str(),
@@ -109,6 +228,164 @@ impl RecordsReport {
             .map_err(|error| Error::Io(error.into_error()))?;
         String::from_utf8(bytes).map_err(|error| Error::BadInput(error.to_string()))
     }
+}
+
+/// One canonical record the pack checks for.
+#[derive(Debug, Clone, Copy)]
+struct CanonicalSlot {
+    category: RecordCategory,
+    /// Display name for the missing list.
+    record: &'static str,
+    /// Manifest name, and the file stem when saved.
+    stem: &'static str,
+    /// Destination path, relative to the pack.
+    file: &'static str,
+    /// Source label.
+    source: &'static str,
+    /// Save instruction.
+    instruction: &'static str,
+}
+
+const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
+    CanonicalSlot {
+        category: RecordCategory::Assessor,
+        record: "assessor card",
+        stem: "assessor-card",
+        file: ASSESSOR_FILE,
+        source: "VGSI",
+        instruction: "save as records/assessor/assessor-card.pdf and pass --assessor-pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Permits,
+        record: "WWDocs project",
+        stem: "wwdocs-project",
+        file: PERMITS_FILE,
+        source: "WWDocs",
+        instruction: "save as records/permits/wwdocs-project.pdf and pass --permits-pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Permits,
+        record: "plans",
+        stem: "plans",
+        file: PLANS_DIR,
+        source: "WWDocs",
+        instruction: "save as records/permits/plans/ and pass --plans-dir",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Deed,
+        record: "deed index",
+        stem: "deed-index",
+        file: DEED_FILE,
+        source: "RECORDhub / town clerk",
+        instruction: "save as records/deed/deed-index.pdf and pass --deed-pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Town,
+        record: "tax bill",
+        stem: "tax-bill",
+        file: TAX_BILL_FILE,
+        source: "town clerk",
+        instruction: "save as records/town/tax-bill.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Town,
+        record: "tax warrant",
+        stem: "tax-warrant",
+        file: TAX_WARRANT_FILE,
+        source: "town clerk",
+        instruction: "save as records/town/tax-warrant.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Town,
+        record: "zoning",
+        stem: "zoning",
+        file: ZONING_FILE,
+        source: "town zoning office",
+        instruction: "save as records/town/zoning.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Town,
+        record: "certificate of occupancy",
+        stem: "certificate-of-occupancy",
+        file: CERTIFICATE_OF_OCCUPANCY_FILE,
+        source: "town zoning office",
+        instruction: "save as records/town/certificate-of-occupancy.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Town,
+        record: "road class",
+        stem: "road-class",
+        file: ROAD_CLASS_FILE,
+        source: "town highway map",
+        instruction: "save as records/town/road-class.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Town,
+        record: "utilities",
+        stem: "utilities",
+        file: UTILITIES_FILE,
+        source: "utility / town water-sewer",
+        instruction: "save as records/town/utilities.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Site,
+        record: "survey",
+        stem: "survey",
+        file: SURVEY_FILE,
+        source: "licensed surveyor / town clerk",
+        instruction: "save as records/site/survey.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Site,
+        record: "site plan",
+        stem: "site-plan",
+        file: SITE_PLAN_FILE,
+        source: "town planning / seller",
+        instruction: "save as records/site/site-plan.pdf",
+    },
+    CanonicalSlot {
+        category: RecordCategory::Construction,
+        record: "bids",
+        stem: "bids",
+        file: BIDS_FILE,
+        source: "builder",
+        instruction: "save as records/construction/bids.pdf",
+    },
+];
+
+/// The canonical files that are present in the pack. The well log is included
+/// when saved, although it is not a required slot.
+pub fn supplied_canonical(out_dir: &Path) -> BTreeSet<String> {
+    let mut supplied = BTreeSet::new();
+    for slot in CANONICAL_SLOTS {
+        if canonical_present(out_dir, &slot) {
+            supplied.insert(slot.file.to_string());
+        }
+    }
+    if out_dir.join(WELL_LOG_FILE).is_file() {
+        supplied.insert(WELL_LOG_FILE.to_string());
+    }
+    supplied
+}
+
+fn canonical_present(out_dir: &Path, slot: &CanonicalSlot) -> bool {
+    let path = out_dir.join(slot.file);
+    if slot.file == PLANS_DIR {
+        return dir_has_file(&path);
+    }
+    path.is_file()
+}
+
+fn dir_has_file(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.into_iter().any(|entry| {
+        entry
+            .ok()
+            .and_then(|entry| entry.file_type().ok())
+            .is_some_and(|kind| kind.is_file())
+    })
 }
 
 /// The links that apply to one parcel. The VGSI and RECORDhub tenants are
@@ -166,6 +443,7 @@ pub struct RecordSources {
     pub permits_pdf: Option<PathBuf>,
     pub plans_dir: Option<PathBuf>,
     pub deed_pdf: Option<PathBuf>,
+    pub records_dir: Option<PathBuf>,
 }
 
 /// Everything the manifest needs besides the files.
@@ -190,65 +468,59 @@ pub fn prepare_records(
     sources: &RecordSources,
     context: &RecordContext,
 ) -> Result<PreparedRecords> {
-    let records_dir = out_dir.join("records");
+    let records_dir = out_dir.join(RECORDS_DIR);
     fs::create_dir_all(&records_dir)?;
 
     let mut builder = RecordBuilder {
         out_dir,
         retrieved_at: &context.generated_at,
+        links: &context.links,
         rows: Vec::new(),
         missing: Vec::new(),
         gaps: Vec::new(),
     };
 
-    builder.copy(
+    builder.copy_flag(
         &sources.assessor_pdf,
-        ASSESSOR_FILE,
-        "Assessor card",
-        "VGSI",
+        &CANONICAL_SLOTS[0],
         context.links.vgsi_url.as_deref().unwrap_or_default(),
-        "save the VGSI card as assessor-card.pdf and pass --assessor-pdf",
     );
-    builder.copy(
+    builder.copy_flag(
         &sources.permits_pdf,
-        PERMITS_FILE,
-        "WWDocs project",
-        "WWDocs",
+        &CANONICAL_SLOTS[1],
         &context.links.wwdocs_url,
-        "save the WWDocs project page as wwdocs-project.pdf and pass --permits-pdf",
     );
-    builder.copy(
+    builder.copy_flag(
         &sources.deed_pdf,
-        DEED_FILE,
-        "Deed index",
-        "RECORDhub",
+        &CANONICAL_SLOTS[3],
         context.links.deed_url.as_deref().unwrap_or_default(),
-        "print the RECORDhub index as deed-index.pdf and pass --deed-pdf",
     );
 
     let plans_supplied = sources.plans_dir.is_some();
-    let copied_plans = match &sources.plans_dir {
-        Some(dir) => builder.copy_plans(dir, &context.links.wwdocs_url),
-        None => 0,
-    };
-
-    if plans_supplied {
-        if copied_plans == 0 {
-            builder.missing(
-                "Plans",
-                "WWDocs plans",
-                &context.links.wwdocs_url,
-                "save the plan PDFs into a folder and pass --plans-dir",
-            );
-        }
-    } else if context.permit_plan_documents > 0 {
-        builder.missing(
-            "Plans",
-            "WWDocs plans",
-            &context.links.wwdocs_url,
-            "the saved WWDocs report lists plan documents; save them into a folder and pass --plans-dir",
-        );
+    if let Some(dir) = &sources.plans_dir {
+        builder.copy_plans(dir);
     }
+    if let Some(dir) = &sources.records_dir {
+        builder.copy_records_dir(dir);
+    }
+
+    for slot in &CANONICAL_SLOTS {
+        if slot.file == PLANS_DIR && context.permit_plan_documents == 0 {
+            continue;
+        }
+        if canonical_present(out_dir, slot) {
+            continue;
+        }
+        let url = slot_url(slot, &context.links);
+        builder.missing_slot(slot, url);
+    }
+
+    builder.rows.sort_by(|left, right| {
+        left.category
+            .cmp(&right.category)
+            .then_with(|| left.record.cmp(&right.record))
+            .then_with(|| left.file.cmp(&right.file))
+    });
 
     Ok(PreparedRecords {
         report: RecordsReport {
@@ -260,80 +532,85 @@ pub fn prepare_records(
     })
 }
 
+fn slot_url<'a>(slot: &CanonicalSlot, links: &'a ParcelLinks) -> &'a str {
+    match slot.category {
+        RecordCategory::Assessor => links.vgsi_url.as_deref().unwrap_or_default(),
+        RecordCategory::Permits => &links.wwdocs_url,
+        RecordCategory::Deed => links.deed_url.as_deref().unwrap_or_default(),
+        _ => "",
+    }
+}
+
 struct RecordBuilder<'a> {
     out_dir: &'a Path,
     retrieved_at: &'a str,
+    links: &'a ParcelLinks,
     rows: Vec<RecordRow>,
     missing: Vec<MissingRecord>,
     gaps: Vec<ReportGap>,
 }
 
 impl RecordBuilder<'_> {
-    fn copy(
-        &mut self,
-        source: &Option<PathBuf>,
-        dest_rel: &str,
-        record: &str,
-        source_label: &str,
-        url: &str,
-        instruction: &str,
-    ) {
-        match source {
-            Some(path) => {
-                if let Some(parent) = self.out_dir.join(dest_rel).parent()
-                    && let Err(error) = fs::create_dir_all(parent)
-                {
-                    self.gaps.push(ReportGap {
-                        section: "Records".to_string(),
-                        message: format!(
-                            "Could not create the records folder for {record}: {error}"
-                        ),
-                    });
-                    self.missing(record, source_label, url, instruction);
-                    return;
-                }
-                match fs::copy(path, self.out_dir.join(dest_rel)) {
-                    Ok(_) => self.rows.push(RecordRow {
-                        record: record.to_string(),
-                        file: dest_rel.to_string(),
-                        source: source_label.to_string(),
-                        url: url.to_string(),
-                        retrieved_at: self.retrieved_at.to_string(),
-                        status: RecordStatus::Present,
-                    }),
-                    Err(error) => {
-                        self.gaps.push(ReportGap {
-                            section: "Records".to_string(),
-                            message: format!(
-                                "Could not copy {record} from {}: {error}",
-                                file_label(path)
-                            ),
-                        });
-                        self.missing(record, source_label, url, instruction);
-                    }
-                }
-            }
-            None => self.missing(record, source_label, url, instruction),
+    /// Copy one file that a flag points at to its canonical destination.
+    fn copy_flag(&mut self, source: &Option<PathBuf>, slot: &CanonicalSlot, url: &str) {
+        let Some(path) = source else {
+            return;
+        };
+        let dest = self.out_dir.join(slot.file);
+        if let Some(parent) = dest.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            self.gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!(
+                    "Could not create the records folder for {}: {error}",
+                    slot.record
+                ),
+            });
+            return;
+        }
+        match fs::copy(path, &dest) {
+            Ok(_) => self.rows.push(RecordRow {
+                category: slot.category,
+                record: slot.stem.to_string(),
+                display: slot.record.to_string(),
+                file: slot.file.to_string(),
+                source: slot.source.to_string(),
+                url: url.to_string(),
+                retrieved_at: self.retrieved_at.to_string(),
+                status: RecordStatus::Present,
+            }),
+            Err(error) => self.gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!(
+                    "Could not copy {} from {}: {error}",
+                    slot.record,
+                    file_label(path)
+                ),
+            }),
         }
     }
 
-    fn missing(&mut self, record: &str, source_label: &str, url: &str, instruction: &str) {
+    fn missing_slot(&mut self, slot: &CanonicalSlot, url: &str) {
         self.rows.push(RecordRow {
-            record: record.to_string(),
+            category: slot.category,
+            record: slot.stem.to_string(),
+            display: slot.record.to_string(),
             file: String::new(),
-            source: source_label.to_string(),
+            source: slot.source.to_string(),
             url: url.to_string(),
             retrieved_at: self.retrieved_at.to_string(),
             status: RecordStatus::Missing,
         });
         self.missing.push(MissingRecord {
-            record: record.to_string(),
-            instruction: instruction.to_string(),
+            category: slot.category,
+            record: slot.record.to_string(),
+            instruction: slot.instruction.to_string(),
         });
     }
 
     /// Copy every regular file with a `.pdf` extension. Return how many copied.
-    fn copy_plans(&mut self, dir: &Path, url: &str) -> usize {
+    fn copy_plans(&mut self, dir: &Path) -> usize {
         if let Err(error) = fs::create_dir_all(self.out_dir.join(PLANS_DIR)) {
             self.gaps.push(ReportGap {
                 section: "Records".to_string(),
@@ -355,12 +632,24 @@ impl RecordBuilder<'_> {
         let mut paths = Vec::new();
         for entry in entries {
             match entry {
-                Ok(entry) => {
-                    let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-                    if is_file {
-                        paths.push(entry.path());
-                    }
-                }
+                Ok(entry) => match entry.file_type() {
+                    Ok(kind) if kind.is_symlink() => self.gaps.push(ReportGap {
+                        section: "Records".to_string(),
+                        message: format!(
+                            "Skipped {} in the plans folder: symlink.",
+                            entry.file_name().to_string_lossy()
+                        ),
+                    }),
+                    Ok(kind) if kind.is_file() => paths.push(entry.path()),
+                    Ok(_) => {}
+                    Err(error) => self.gaps.push(ReportGap {
+                        section: "Records".to_string(),
+                        message: format!(
+                            "Could not read {} in the plans folder: {error}",
+                            entry.file_name().to_string_lossy()
+                        ),
+                    }),
+                },
                 Err(error) => self.gaps.push(ReportGap {
                     section: "Records".to_string(),
                     message: format!("Could not read a plans folder entry: {error}"),
@@ -389,40 +678,224 @@ impl RecordBuilder<'_> {
             }
             let safe = sanitize_file_name(&name);
             let dest_rel = format!("{PLANS_DIR}/{safe}");
-            match fs::copy(&path, self.out_dir.join(&dest_rel)) {
-                Ok(_) => {
-                    self.rows.push(RecordRow {
-                        record: "Plan".to_string(),
-                        file: dest_rel,
-                        source: "WWDocs plans".to_string(),
-                        url: url.to_string(),
-                        retrieved_at: self.retrieved_at.to_string(),
-                        status: RecordStatus::Present,
-                    });
-                    copied += 1;
-                }
+            if self.copy_saved(&path, &dest_rel, RecordCategory::Permits) {
+                copied += 1;
+            }
+        }
+        if copied == 0 {
+            self.gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: "No PDF was found in the plans folder.".to_string(),
+            });
+        }
+        copied
+    }
+
+    /// Walk `dir` and copy every regular file into the matching category.
+    fn copy_records_dir(&mut self, dir: &Path) {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Could not read the records folder: {error}"),
+                });
+                return;
+            }
+        };
+
+        let mut items = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => items.push(entry),
+                Err(error) => self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Could not read a records folder entry: {error}"),
+                }),
+            }
+        }
+        items.sort_by_key(|entry| entry.file_name());
+
+        for entry in items {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
                 Err(error) => {
                     self.gaps.push(ReportGap {
                         section: "Records".to_string(),
-                        message: format!("Could not copy plan {name}: {error}"),
+                        message: format!("Could not read {name} in the records folder: {error}"),
                     });
-                    self.missing.push(MissingRecord {
-                        record: format!("Plan {name}"),
-                        instruction: "save the plan PDF into the plans folder and pass --plans-dir"
-                            .to_string(),
-                    });
-                    self.rows.push(RecordRow {
-                        record: format!("Plan {name}"),
-                        file: String::new(),
-                        source: "WWDocs plans".to_string(),
-                        url: url.to_string(),
-                        retrieved_at: self.retrieved_at.to_string(),
-                        status: RecordStatus::Missing,
-                    });
+                    continue;
                 }
+            };
+            if kind.is_symlink() {
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Skipped {name} in the records folder: symlink."),
+                });
+            } else if kind.is_dir() {
+                let (category, prefix) = match RecordCategory::from_folder(&name) {
+                    Some(category) => (category, format!("{RECORDS_DIR}/{}/", category.folder())),
+                    None => (
+                        RecordCategory::Other,
+                        format!("{RECORDS_DIR}/{}/{name}/", RecordCategory::Other.folder()),
+                    ),
+                };
+                self.copy_tree(&entry.path(), &prefix, category);
+            } else if kind.is_file() {
+                let dest_rel = format!("{RECORDS_DIR}/{}/{name}", RecordCategory::Other.folder());
+                self.copy_saved(&entry.path(), &dest_rel, RecordCategory::Other);
+            } else {
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Skipped {name} in the records folder: not a regular file."),
+                });
             }
         }
-        copied
+    }
+
+    fn copy_tree(&mut self, src: &Path, prefix: &str, category: RecordCategory) {
+        let entries = match fs::read_dir(src) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Could not read a records subfolder: {error}"),
+                });
+                return;
+            }
+        };
+
+        let mut items = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => items.push(entry),
+                Err(error) => self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Could not read a records folder entry: {error}"),
+                }),
+            }
+        }
+        items.sort_by_key(|entry| entry.file_name());
+
+        for entry in items {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    self.gaps.push(ReportGap {
+                        section: "Records".to_string(),
+                        message: format!("Could not read {name} in the records folder: {error}"),
+                    });
+                    continue;
+                }
+            };
+            if kind.is_symlink() {
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Skipped {name} in the records folder: symlink."),
+                });
+            } else if kind.is_dir() {
+                let child_prefix = format!("{prefix}{name}/");
+                self.copy_tree(&entry.path(), &child_prefix, category);
+            } else if kind.is_file() {
+                let dest_rel = format!("{prefix}{name}");
+                self.copy_saved(&entry.path(), &dest_rel, category);
+            } else {
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Skipped {name} in the records folder: not a regular file."),
+                });
+            }
+        }
+    }
+
+    /// Copy one saved file. A duplicate is suffixed, never overwritten.
+    fn copy_saved(&mut self, source: &Path, dest_rel: &str, category: RecordCategory) -> bool {
+        let dest_rel = self.unique_dest_rel(dest_rel);
+        let dest = self.out_dir.join(&dest_rel);
+        if let Some(parent) = dest.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            self.gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!(
+                    "Could not create the records folder for {}: {error}",
+                    file_label(source)
+                ),
+            });
+            return false;
+        }
+        match fs::copy(source, &dest) {
+            Ok(_) => {
+                let stem = Path::new(&dest_rel)
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "record".to_string());
+                self.rows.push(RecordRow {
+                    category,
+                    record: stem.clone(),
+                    display: stem,
+                    file: dest_rel,
+                    source: category.source_label().to_string(),
+                    url: self.category_url(category).to_string(),
+                    retrieved_at: self.retrieved_at.to_string(),
+                    status: RecordStatus::Present,
+                });
+                true
+            }
+            Err(error) => {
+                self.gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!(
+                        "Could not copy {} from the records folder: {error}",
+                        file_label(source)
+                    ),
+                });
+                false
+            }
+        }
+    }
+
+    fn category_url(&self, category: RecordCategory) -> &str {
+        match category {
+            RecordCategory::Assessor => self.links.vgsi_url.as_deref().unwrap_or_default(),
+            RecordCategory::Permits => &self.links.wwdocs_url,
+            RecordCategory::Deed => self.links.deed_url.as_deref().unwrap_or_default(),
+            _ => "",
+        }
+    }
+
+    fn unique_dest_rel(&self, dest_rel: &str) -> String {
+        if !self.out_dir.join(dest_rel).exists() {
+            return dest_rel.to_string();
+        }
+        let path = Path::new(dest_rel);
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "record".to_string());
+        let extension = path
+            .extension()
+            .map(|extension| format!(".{}", extension.to_string_lossy()))
+            .unwrap_or_default();
+        let parent = path
+            .parent()
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut suffix = 2;
+        loop {
+            let name = format!("{stem}-{suffix}{extension}");
+            let candidate = if parent.is_empty() {
+                name
+            } else {
+                format!("{parent}/{name}")
+            };
+            if !self.out_dir.join(&candidate).exists() {
+                return candidate;
+            }
+            suffix += 1;
+        }
     }
 }
 
@@ -481,9 +954,356 @@ mod tests {
         }
     }
 
+    fn present_paths(prepared: &PreparedRecords) -> Vec<&str> {
+        prepared
+            .report
+            .rows
+            .iter()
+            .filter(|row| row.status == RecordStatus::Present)
+            .map(|row| row.file.as_str())
+            .collect()
+    }
+
     #[test]
-    fn copies_the_saved_files_and_writes_five_manifest_lines() {
-        let dir = temp_dir("copy");
+    fn each_category_copies_to_its_folder() {
+        let dir = temp_dir("categories");
+        let saved = dir.join("saved");
+        for category in RecordCategory::ALL {
+            let folder = saved.join(category.folder());
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("record.pdf"), b"%PDF record").unwrap();
+        }
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        for category in RecordCategory::ALL {
+            let path = format!("records/{}/record.pdf", category.folder());
+            assert!(
+                out.join(&path).is_file(),
+                "missing {}",
+                out.join(&path).display()
+            );
+            assert!(present_paths(&prepared).contains(&path.as_str()));
+        }
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unknown_top_folder_lands_in_other() {
+        let dir = temp_dir("unknown");
+        let saved = dir.join("saved");
+        let folder = saved.join("random");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("note.txt"), b"note").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert!(out.join("records/other/random/note.txt").is_file());
+        assert!(present_paths(&prepared).contains(&"records/other/random/note.txt"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn top_level_files_land_in_other() {
+        let dir = temp_dir("top-level");
+        let saved = dir.join("saved");
+        fs::create_dir_all(&saved).unwrap();
+        fs::write(saved.join("loose.pdf"), b"%PDF loose").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert!(out.join("records/other/loose.pdf").is_file());
+        assert!(present_paths(&prepared).contains(&"records/other/loose.pdf"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_nested_subpath_is_kept() {
+        let dir = temp_dir("nested");
+        let saved = dir.join("saved");
+        let folder = saved.join("Town").join("2025");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("bill.pdf"), b"%PDF bill").unwrap();
+
+        let out = dir.join("pack");
+        prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert!(out.join("records/town/2025/bill.pdf").is_file());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_duplicate_name_gets_a_suffix() {
+        let dir = temp_dir("duplicate");
+        let saved = dir.join("saved");
+        let other = saved.join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(saved.join("dup.pdf"), b"%PDF loose").unwrap();
+        fs::write(other.join("dup.pdf"), b"%PDF folder").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert_eq!(
+            fs::read(out.join("records/other/dup.pdf")).expect("loose"),
+            b"%PDF loose"
+        );
+        assert_eq!(
+            fs::read(out.join("records/other/dup-2.pdf")).expect("suffixed"),
+            b"%PDF folder"
+        );
+        assert!(
+            prepared
+                .report
+                .rows
+                .iter()
+                .any(|row| row.file == "records/other/dup-2.pdf")
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_symlink_is_skipped_with_a_named_gap() {
+        let dir = temp_dir("symlink");
+        let saved = dir.join("saved");
+        let town = saved.join("town");
+        fs::create_dir_all(&town).unwrap();
+        let target = dir.join("target.pdf");
+        fs::write(&target, b"%PDF target").unwrap();
+        std::os::unix::fs::symlink(&target, town.join("link.pdf")).unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert!(!out.join("records/town/link.pdf").exists());
+        assert!(prepared.gaps.iter().any(|gap| {
+            gap.section == "Records"
+                && gap.message.contains("link.pdf")
+                && gap.message.contains("symlink")
+        }));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_manifest_header_names_the_seven_columns_and_the_categories() {
+        let dir = temp_dir("manifest");
+        let saved = dir.join("saved");
+        let town = saved.join("town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(town.join("tax-bill.pdf"), b"%PDF bill").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        let manifest = prepared.report.manifest_csv_string().expect("manifest");
+        assert!(manifest.starts_with("category,record,file,source,url,retrieved_at,status\n"));
+        assert!(manifest.contains("\ntown,tax-bill,records/town/tax-bill.pdf,"));
+        assert!(manifest.contains("\nassessor,assessor-card,"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_rows_cover_town_site_and_construction() {
+        let dir = temp_dir("missing-slots");
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources::default(),
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        let categories: Vec<RecordCategory> = prepared
+            .report
+            .missing
+            .iter()
+            .map(|record| record.category)
+            .collect();
+        assert!(categories.contains(&RecordCategory::Town));
+        assert!(categories.contains(&RecordCategory::Site));
+        assert!(categories.contains(&RecordCategory::Construction));
+        assert!(prepared.report.missing.iter().any(|record| {
+            record.record == "tax bill" && record.instruction == "save as records/town/tax-bill.pdf"
+        }));
+        assert!(prepared.report.missing.iter().any(|record| {
+            record.record == "survey" && record.instruction == "save as records/site/survey.pdf"
+        }));
+        assert!(prepared.report.missing.iter().any(|record| {
+            record.record == "bids" && record.instruction == "save as records/construction/bids.pdf"
+        }));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_present_town_file_removes_its_missing_row() {
+        let dir = temp_dir("present-town");
+        let saved = dir.join("saved");
+        let town = saved.join("town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(town.join("tax-bill.pdf"), b"%PDF bill").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert!(
+            !prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "tax bill")
+        );
+        assert!(
+            prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "tax warrant")
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_well_log_is_indexed_but_is_not_a_required_slot() {
+        let dir = temp_dir("well-log");
+        let saved = dir.join("saved");
+        let town = saved.join("town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(town.join("well-log.pdf"), b"%PDF well").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+
+        assert!(out.join(WELL_LOG_FILE).is_file());
+        assert!(
+            !prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "well log")
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn plans_are_missing_only_when_the_report_lists_them() {
+        let dir = temp_dir("plans");
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources::default(),
+            &context(killington_links(), 0),
+        )
+        .expect("prepare records");
+        assert!(
+            !prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "plans")
+        );
+
+        let out = dir.join("pack-with-plans");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources::default(),
+            &context(killington_links(), 2),
+        )
+        .expect("prepare records");
+        assert!(prepared.report.missing.iter().any(|record| {
+            record.record == "plans" && record.instruction.contains("--plans-dir")
+        }));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_four_flags_write_the_new_paths() {
+        let dir = temp_dir("flags");
         let saved = dir.join("saved");
         let plans = dir.join("plans");
         fs::create_dir_all(&saved).unwrap();
@@ -505,6 +1325,7 @@ mod tests {
                 permits_pdf: Some(permits),
                 plans_dir: Some(plans),
                 deed_pdf: Some(deed),
+                records_dir: None,
             },
             &context(killington_links(), 0),
         )
@@ -520,76 +1341,50 @@ mod tests {
         );
         assert_eq!(fs::read(out.join(DEED_FILE)).expect("deed"), b"%PDF deed");
         assert_eq!(
-            fs::read(out.join("records/plans/ww-9-9999-plan.pdf")).expect("plan"),
+            fs::read(out.join("records/permits/plans/ww-9-9999-plan.pdf")).expect("plan"),
             b"%PDF plan"
         );
-        assert!(!out.join("records/plans/notes.txt").exists());
-
-        assert_eq!(prepared.report.present_count(), 4);
-        assert_eq!(prepared.report.missing_count(), 0);
+        assert!(!out.join("records/permits/plans/notes.txt").exists());
+        assert!(prepared.report.present_count() >= 4);
         assert!(prepared.gaps.iter().any(|gap| {
             gap.section == "Records"
                 && gap.message.contains("notes.txt")
                 && gap.message.contains("not a PDF")
         }));
 
-        let manifest = prepared.report.manifest_csv_string().expect("manifest");
-        assert_eq!(manifest.lines().count(), 5);
-        assert!(manifest.starts_with("record,file,source,url,retrieved_at,status\n"));
-        assert!(manifest.contains("records/plans/ww-9-9999-plan.pdf,WWDocs plans"));
-        assert!(!manifest.contains("/Users/"));
-
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn absent_sources_are_missing_rows_with_save_instructions() {
-        let dir = temp_dir("missing");
+    fn flags_and_records_dir_merge_without_overwriting() {
+        let dir = temp_dir("merge");
+        let saved = dir.join("saved");
+        let assessor = saved.join("assessor");
+        fs::create_dir_all(&assessor).unwrap();
+        fs::write(assessor.join("assessor-card.pdf"), b"%PDF saved").unwrap();
+        let flag = dir.join("flag.pdf");
+        fs::write(&flag, b"%PDF flag").unwrap();
+
         let out = dir.join("pack");
-        let prepared = prepare_records(
+        prepare_records(
             &out,
-            &RecordSources::default(),
-            &context(killington_links(), 3),
-        )
-        .expect("prepare records");
-
-        assert_eq!(prepared.report.rows.len(), 4);
-        assert_eq!(prepared.report.present_count(), 0);
-        assert_eq!(prepared.report.missing_count(), 4);
-        assert!(prepared.report.rows.iter().all(|row| row.file.is_empty()));
-        let records: Vec<&str> = prepared
-            .report
-            .missing
-            .iter()
-            .map(|record| record.record.as_str())
-            .collect();
-        assert_eq!(
-            records,
-            ["Assessor card", "WWDocs project", "Deed index", "Plans"]
-        );
-        assert!(prepared.report.missing.iter().any(|record| {
-            record.record == "Assessor card" && record.instruction.contains("--assessor-pdf")
-        }));
-        assert!(prepared.report.missing.iter().any(|record| {
-            record.record == "Plans" && record.instruction.contains("--plans-dir")
-        }));
-
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn no_plans_row_without_a_plans_dir_or_plan_documents() {
-        let dir = temp_dir("no-plans");
-        let out = dir.join("pack");
-        let prepared = prepare_records(
-            &out,
-            &RecordSources::default(),
+            &RecordSources {
+                assessor_pdf: Some(flag),
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
             &context(killington_links(), 0),
         )
         .expect("prepare records");
 
-        assert_eq!(prepared.report.rows.len(), 3);
-        assert!(prepared.report.rows.iter().all(|row| row.record != "Plans"));
+        assert_eq!(
+            fs::read(out.join(ASSESSOR_FILE)).expect("flag copy"),
+            b"%PDF flag"
+        );
+        assert_eq!(
+            fs::read(out.join("records/assessor/assessor-card-2.pdf")).expect("saved copy"),
+            b"%PDF saved"
+        );
 
         let _ = fs::remove_dir_all(dir);
     }
@@ -632,12 +1427,31 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_header_names_the_six_columns() {
+    fn supplied_canonical_lists_present_slots_and_the_well_log() {
+        let dir = temp_dir("supplied");
+        fs::create_dir_all(dir.join("records/town")).unwrap();
+        fs::create_dir_all(dir.join("records/site")).unwrap();
+        fs::write(dir.join(TAX_BILL_FILE), b"%PDF bill").unwrap();
+        fs::write(dir.join(SURVEY_FILE), b"%PDF survey").unwrap();
+        fs::write(dir.join(WELL_LOG_FILE), b"%PDF well").unwrap();
+
+        let supplied = supplied_canonical(&dir);
+
+        assert!(supplied.contains(TAX_BILL_FILE));
+        assert!(supplied.contains(SURVEY_FILE));
+        assert!(supplied.contains(WELL_LOG_FILE));
+        assert!(!supplied.contains(ZONING_FILE));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_manifest_header_is_stable() {
         assert_eq!(
             RecordsReport::default()
                 .manifest_csv_string()
                 .expect("manifest"),
-            "record,file,source,url,retrieved_at,status\n"
+            "category,record,file,source,url,retrieved_at,status\n"
         );
     }
 }

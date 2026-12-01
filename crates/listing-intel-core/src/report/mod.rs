@@ -10,9 +10,11 @@ pub mod markdown;
 pub mod records;
 
 pub use records::{
-    ASSESSOR_FILE, DEED_FILE, MANIFEST_FILE, MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks,
-    PreparedRecords, RecordContext, RecordRow, RecordSources, RecordStatus, RecordsReport,
-    prepare_records,
+    ASSESSOR_FILE, BIDS_FILE, CERTIFICATE_OF_OCCUPANCY_FILE, DEED_FILE, MANIFEST_FILE,
+    MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks, PreparedRecords, RECORDS_DIR,
+    ROAD_CLASS_FILE, RecordCategory, RecordContext, RecordRow, RecordSources, RecordStatus,
+    RecordsReport, SITE_PLAN_FILE, SURVEY_FILE, TAX_BILL_FILE, TAX_WARRANT_FILE, UTILITIES_FILE,
+    WELL_LOG_FILE, ZONING_FILE, prepare_records, supplied_canonical,
 };
 
 use std::collections::BTreeMap;
@@ -1118,7 +1120,9 @@ mod tests {
         RecordsReport {
             rows: vec![
                 RecordRow {
-                    record: "Assessor card".to_string(),
+                    category: RecordCategory::Assessor,
+                    record: "assessor-card".to_string(),
+                    display: "assessor card".to_string(),
                     file: ASSESSOR_FILE.to_string(),
                     source: "VGSI".to_string(),
                     url: crate::town::VGSI_SEARCH_URL.to_string(),
@@ -1126,7 +1130,9 @@ mod tests {
                     status: RecordStatus::Present,
                 },
                 RecordRow {
-                    record: "WWDocs project".to_string(),
+                    category: RecordCategory::Permits,
+                    record: "wwdocs-project".to_string(),
+                    display: "WWDocs project".to_string(),
                     file: String::new(),
                     source: "WWDocs".to_string(),
                     url: crate::town::WWDOCS_SEARCH_URL.to_string(),
@@ -1134,28 +1140,50 @@ mod tests {
                     status: RecordStatus::Missing,
                 },
                 RecordRow {
-                    record: "Deed index".to_string(),
+                    category: RecordCategory::Deed,
+                    record: "deed-index".to_string(),
+                    display: "deed index".to_string(),
                     file: DEED_FILE.to_string(),
-                    source: "RECORDhub".to_string(),
+                    source: "RECORDhub / town clerk".to_string(),
                     url: crate::town::DEED_SEARCH_URL.to_string(),
                     retrieved_at: "2026-11-30".to_string(),
                     status: RecordStatus::Present,
                 },
                 RecordRow {
-                    record: "Plan".to_string(),
-                    file: "records/plans/ww-9-9999-plan.pdf".to_string(),
-                    source: "WWDocs plans".to_string(),
+                    category: RecordCategory::Permits,
+                    record: "ww-9-9999-plan".to_string(),
+                    display: "ww-9-9999-plan".to_string(),
+                    file: "records/permits/plans/ww-9-9999-plan.pdf".to_string(),
+                    source: "WWDocs".to_string(),
                     url: crate::town::WWDOCS_SEARCH_URL.to_string(),
                     retrieved_at: "2026-11-30".to_string(),
                     status: RecordStatus::Present,
                 },
+                RecordRow {
+                    category: RecordCategory::Town,
+                    record: "tax-bill".to_string(),
+                    display: "tax bill".to_string(),
+                    file: String::new(),
+                    source: "town clerk".to_string(),
+                    url: String::new(),
+                    retrieved_at: "2026-11-30".to_string(),
+                    status: RecordStatus::Missing,
+                },
             ],
-            missing: vec![MissingRecord {
-                record: "WWDocs project".to_string(),
-                instruction:
-                    "save the WWDocs project page as wwdocs-project.pdf and pass --permits-pdf"
-                        .to_string(),
-            }],
+            missing: vec![
+                MissingRecord {
+                    category: RecordCategory::Permits,
+                    record: "WWDocs project".to_string(),
+                    instruction:
+                        "save as records/permits/wwdocs-project.pdf and pass --permits-pdf"
+                            .to_string(),
+                },
+                MissingRecord {
+                    category: RecordCategory::Town,
+                    record: "tax bill".to_string(),
+                    instruction: "save as records/town/tax-bill.pdf".to_string(),
+                },
+            ],
             plans_dir_supplied: true,
         }
     }
@@ -1674,9 +1702,26 @@ mod tests {
             "[Vermont Land Survey Library](https://landsurvey.vermont.gov/) — search the town and address for recorded surveys."
         ));
         assert!(text.contains(
-            "**Missing:** WWDocs project — save the WWDocs project page as wwdocs-project.pdf and pass --permits-pdf."
+            "- Permits: WWDocs project — save as records/permits/wwdocs-project.pdf and pass --permits-pdf"
         ));
+        assert!(text.contains("- Town: tax bill — save as records/town/tax-bill.pdf"));
         assert!(text.contains("Folder: `records/`. Manifest: `records/manifest.csv`."));
+    }
+
+    #[test]
+    fn the_records_table_groups_by_category() {
+        let text = markdown::render(&data());
+        let start = text.find("## Records").expect("records");
+        let end = text.find("### Links").expect("links");
+        let section = &text[start..end];
+
+        assert!(section.contains("| Category | Record | File | Source | Status |"));
+        let assessor = section.find("| Assessor |").expect("assessor row");
+        let permits = section.find("| Permits |").expect("permits row");
+        let deed = section.find("| Deed |").expect("deed row");
+        let town = section.find("| Town |").expect("town row");
+
+        assert!(assessor < permits && permits < deed && deed < town);
     }
 
     #[test]
@@ -1710,7 +1755,7 @@ mod tests {
         assert!(dir.join("records").is_dir());
         assert_eq!(
             std::fs::read_to_string(dir.join(MANIFEST_FILE)).expect("manifest"),
-            "record,file,source,url,retrieved_at,status\n"
+            "category,record,file,source,url,retrieved_at,status\n"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

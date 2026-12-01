@@ -119,10 +119,11 @@ build stack, and assemble the pack.
 
    The offline list then marks what was checked and what remains manual.
 
-   The person can also save the pages as PDFs. The three restricted hosts
-   (`gis.vgsi.com`, `anrweb.vt.gov`, `recordhub.cottsystems.com`) are never
-   fetched by this tool. A person opens them from the cards, saves the files,
-   and passes the saved paths. `report` copies those files into the pack:
+   The person can also save the pages as PDFs and save the town documents.
+   The three restricted hosts (`gis.vgsi.com`, `anrweb.vt.gov`,
+   `recordhub.cottsystems.com`) are never fetched by this tool. A person
+   opens them from the cards, saves the files, and passes the saved paths.
+   `report` copies those files into the pack:
 
    ```sh
    bin/listing-intel report --address "<address>" \
@@ -133,15 +134,29 @@ build stack, and assemble the pack.
      --out reports/
    ```
 
-   - `--assessor-pdf FILE` copies to `records/assessor-card.pdf`.
-   - `--permits-pdf FILE` copies to `records/wwdocs-project.pdf`.
-   - `--plans-dir DIR` copies every PDF in the folder to `records/plans/`,
-     keeping the file names. A non-PDF is skipped and named as a gap.
-   - `--deed-pdf FILE` copies to `records/deed-index.pdf`.
+   The same report can read one folder of saved records:
 
-   The pack always writes `records/manifest.csv` with the columns
-   `record,file,source,url,retrieved_at,status`. A record that was not supplied
-   is a `missing` row with a save instruction, never an empty success.
+   ```sh
+   bin/listing-intel report --address "<address>" --records-dir records/ --out reports/
+   ```
+
+   - `--records-dir DIR` walks the folder and copies each regular file into
+     the matching category folder. A top-level category folder keeps its
+     relative subpath. A top-level file goes to `other/`. An unknown top-level
+     folder goes to `other/<folder>/`. A duplicate name gets `-2`, `-3`.
+     Symlinks and unreadable entries are named gaps.
+   - `--assessor-pdf FILE` copies to `records/assessor/assessor-card.pdf`.
+   - `--permits-pdf FILE` copies to `records/permits/wwdocs-project.pdf`.
+   - `--plans-dir DIR` copies every PDF in the folder to
+     `records/permits/plans/`, keeping the file names. A non-PDF is skipped
+     and named as a gap.
+   - `--deed-pdf FILE` copies to `records/deed/deed-index.pdf`.
+
+   The flags and `--records-dir` can be used together. The pack always writes
+   `records/manifest.csv` with the columns
+   `category,record,file,source,url,retrieved_at,status`. A canonical record
+   that was not supplied is a `missing` row with a save instruction, never an
+   empty success.
 
 8. Assemble the full pack.
 
@@ -160,6 +175,33 @@ Optional columns are `list_price`, `dom`, `beds`, `baths`, `sqft`, `year_built`,
 and underscores are ignored. A missing optional column becomes a named gap, not
 a zero. The full contract is in `docs/csv-columns.md`.
 
+## Records tree
+
+The pack keeps every saved record under `records/`:
+
+```
+records/assessor/assessor-card.pdf
+records/permits/wwdocs-project.pdf
+records/permits/plans/<file>
+records/deed/deed-index.pdf
+records/town/<file>
+records/site/<file>
+records/construction/<file>
+records/market/<file>
+records/other/<file>
+```
+
+- `assessor/` — the VGSI card.
+- `permits/` — the WWDocs project page, and `plans/` for approved plans.
+- `deed/` — the RECORDhub or town clerk deed index.
+- `town/` — clerk and zoning files: tax bill, warrant, zoning, certificate of occupancy, road class, utilities, well log.
+- `site/` — surveyor and town files: survey, site plan.
+- `construction/` — builder quotes, bids, and construction research.
+- `market/` — agent rentals and comps.
+- `other/` — a saved record that has no category.
+
+Save town clerk files, tax warrants, permits, deeds, site plans, construction quotes, and rentals into the matching folder. Then rerun `report --records-dir <folder>` (or the four flags).
+
 ## Output
 
 The report command writes four files into the output directory:
@@ -171,14 +213,16 @@ The report command writes four files into the output directory:
 
 It also writes the saved records folder:
 
-- `records/assessor-card.pdf`, `records/wwdocs-project.pdf`,
-  `records/deed-index.pdf`, and `records/plans/` — copied from the files the
-  person saved
-- `records/manifest.csv` — one row per record with status `present` or
-  `missing`
+- `records/assessor/assessor-card.pdf`, `records/permits/wwdocs-project.pdf`,
+  `records/permits/plans/`, `records/deed/deed-index.pdf`, and the `town/`,
+  `site/`, `construction/`, `market/`, and `other/` folders — copied from the
+  files the person saved
+- `records/manifest.csv` — one row per record with the columns
+  `category,record,file,source,url,retrieved_at,status` and status `present`
+  or `missing`
 
 The Markdown and HTML open with a ten-row deal sheet, then carry a Records
-section with the manifest table, the missing list, and the applicable links:
+section with the category table, the missing list, and the applicable links:
 Vermont Parcel Viewer, VGSI, WWDocs, RECORDhub, the town permit portal, and the
 Vermont Land Survey Library.
 

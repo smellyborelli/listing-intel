@@ -157,18 +157,21 @@ enum Command {
         /// RECORDhub index rows copied into a TSV or CSV.
         #[arg(long)]
         deed_paste: Option<PathBuf>,
-        /// Saved VGSI property card PDF copied into records/.
+        /// Saved VGSI property card PDF copied into records/assessor/.
         #[arg(long)]
         assessor_pdf: Option<PathBuf>,
-        /// Saved WWDocs project page PDF copied into records/.
+        /// Saved WWDocs project page PDF copied into records/permits/.
         #[arg(long)]
         permits_pdf: Option<PathBuf>,
-        /// Folder of plan PDFs downloaded from WWDocs, copied into records/plans/.
+        /// Folder of plan PDFs downloaded from WWDocs, copied into records/permits/plans/.
         #[arg(long)]
         plans_dir: Option<PathBuf>,
-        /// Saved RECORDhub index PDF copied into records/.
+        /// Saved RECORDhub index PDF copied into records/deed/.
         #[arg(long)]
         deed_pdf: Option<PathBuf>,
+        /// Folder of saved records, copied into the matching category folders.
+        #[arg(long)]
+        records_dir: Option<PathBuf>,
         /// Skip the town grand list and tax record.
         #[arg(long)]
         no_town: bool,
@@ -280,6 +283,7 @@ fn run(cli: Cli) -> Result<()> {
             permits_pdf,
             plans_dir,
             deed_pdf,
+            records_dir,
             no_town,
             out,
             desktop,
@@ -300,6 +304,7 @@ fn run(cli: Cli) -> Result<()> {
             permits_pdf,
             plans_dir,
             deed_pdf,
+            records_dir,
             no_town,
             out,
             desktop,

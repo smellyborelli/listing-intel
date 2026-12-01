@@ -24,10 +24,12 @@ pub use offline::{
     load_offline_checklist, offline_report,
 };
 pub use report::{
-    ASSESSOR_FILE, DEED_FILE, MANIFEST_FILE, MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks,
-    PreparedRecords, RecordContext, RecordRow, RecordSources, RecordStatus, RecordsReport,
-    ReportData, ReportGap, ReportPaths, SourceRow, prepare_records, slug_from_address,
-    zip_from_address,
+    ASSESSOR_FILE, BIDS_FILE, CERTIFICATE_OF_OCCUPANCY_FILE, DEED_FILE, MANIFEST_FILE,
+    MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks, PreparedRecords, RECORDS_DIR,
+    ROAD_CLASS_FILE, RecordCategory, RecordContext, RecordRow, RecordSources, RecordStatus,
+    RecordsReport, ReportData, ReportGap, ReportPaths, SITE_PLAN_FILE, SURVEY_FILE, SourceRow,
+    TAX_BILL_FILE, TAX_WARRANT_FILE, UTILITIES_FILE, WELL_LOG_FILE, ZONING_FILE, prepare_records,
+    slug_from_address, supplied_canonical, zip_from_address,
 };
 pub use sources::doctor_full;
 pub use sources::fema::{FloodReport, GeoPoint, fema_query_url, parse_flood_body};

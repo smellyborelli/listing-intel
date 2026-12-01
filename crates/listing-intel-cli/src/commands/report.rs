@@ -1,16 +1,18 @@
 //! `report` — assemble the property research pack.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use listing_intel_core::sources::{fema, fred, zillow};
 use listing_intel_core::{
-    CompsOptions, CsvSource, DeedReport, Error, HttpTransport, MarketReport, ParcelLinks,
-    PermitQuery, PermitReport, PermitStatus, RecordContext, RecordSources, ReportData, ReportGap,
-    Result, TownHttp, Transfer, VcgiClient, analyze, build_stack, canonical_zip_url,
-    default_cache_dir, default_town_cache_dir, lookup_town, not_configured_gap, offline_report,
-    parse_assessor_card, parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today,
-    slug_from_address, town_config, transfers_for_span, zip_from_address,
+    CERTIFICATE_OF_OCCUPANCY_FILE, CompsOptions, CsvSource, DEED_FILE, DeedReport, Error,
+    HttpTransport, MarketReport, PERMITS_FILE, ParcelLinks, PermitQuery, PermitReport,
+    PermitStatus, RecordContext, RecordSources, ReportData, ReportGap, Result, SURVEY_FILE,
+    TAX_BILL_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE, ZONING_FILE, analyze,
+    build_stack, canonical_zip_url, default_cache_dir, default_town_cache_dir, lookup_town,
+    not_configured_gap, offline_report, parse_assessor_card, parse_deed_paste, parse_permit_page,
+    prepare_records, retrieved_at_today, slug_from_address, supplied_canonical, town_config,
+    transfers_for_span, zip_from_address,
 };
 
 use super::cards::WWDOCS_ORIGIN;
@@ -34,6 +36,8 @@ pub struct ReportArgs {
     pub permits_pdf: Option<PathBuf>,
     pub plans_dir: Option<PathBuf>,
     pub deed_pdf: Option<PathBuf>,
+    /// Folder of saved records, copied into the matching categories.
+    pub records_dir: Option<PathBuf>,
     pub no_town: bool,
     pub out: Option<PathBuf>,
     /// Write the pack to ~/Desktop/listing-intel-<slug>/.
@@ -455,6 +459,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
             permits_pdf: args.permits_pdf.clone(),
             plans_dir: args.plans_dir.clone(),
             deed_pdf: args.deed_pdf.clone(),
+            records_dir: args.records_dir.clone(),
         },
         &RecordContext {
             generated_at: generated_at.clone(),
@@ -465,11 +470,13 @@ pub fn run(args: ReportArgs) -> Result<()> {
     gaps.extend(prepared_records.gaps);
     let records = Some(prepared_records.report);
 
+    let supplied = supplied_canonical(&out);
     let offline_notes = build_offline_notes(
         &town_name,
         permits.as_ref(),
         latest_deed_book_page(&transfers).as_deref(),
         &generated_at,
+        &supplied,
     );
 
     let data = ReportData {
@@ -531,6 +538,7 @@ fn build_offline_notes(
     permits: Option<&PermitReport>,
     deed_book_page: Option<&str>,
     generated_at: &str,
+    supplied: &BTreeSet<String>,
 ) -> BTreeMap<u8, String> {
     let mut notes = BTreeMap::new();
 
@@ -569,31 +577,59 @@ fn build_offline_notes(
         notes.insert(1, note);
     }
 
-    if !town.eq_ignore_ascii_case("KILLINGTON") {
-        return notes;
+    if town.eq_ignore_ascii_case("KILLINGTON") {
+        if let Some(book_page) = deed_book_page {
+            notes.insert(
+                3,
+                format!(
+                    "Deed {book_page} located. Boundary and monuments still require a licensed surveyor."
+                ),
+            );
+            notes.insert(
+                4,
+                format!(
+                    "Deed index card issued for {book_page}. Easement text still requires the clerk or a title search."
+                ),
+            );
+        }
+
+        notes.insert(
+            15,
+            "2026 grievance window closed 2026-06-05. No per-parcel appeal list is published; confirm with listers@killingtontown.com."
+                .to_string(),
+        );
     }
 
-    if let Some(book_page) = deed_book_page {
-        notes.insert(
-            3,
-            format!(
-                "Deed {book_page} located. Boundary and monuments still require a licensed surveyor."
-            ),
-        );
-        notes.insert(
-            4,
-            format!(
-                "Deed index card issued for {book_page}. Easement text still requires the clerk or a title search."
-            ),
-        );
-    }
+    add_supplied(&mut notes, 1, PERMITS_FILE, supplied);
+    add_supplied(&mut notes, 2, WELL_LOG_FILE, supplied);
+    add_supplied(&mut notes, 3, SURVEY_FILE, supplied);
+    add_supplied(&mut notes, 4, DEED_FILE, supplied);
+    add_supplied(&mut notes, 6, ZONING_FILE, supplied);
+    add_supplied(&mut notes, 7, CERTIFICATE_OF_OCCUPANCY_FILE, supplied);
+    add_supplied(&mut notes, 15, TAX_BILL_FILE, supplied);
 
-    notes.insert(
-        15,
-        "2026 grievance window closed 2026-06-05. No per-parcel appeal list is published; confirm with listers@killingtontown.com."
-            .to_string(),
-    );
     notes
+}
+
+fn add_supplied(
+    notes: &mut BTreeMap<u8, String>,
+    number: u8,
+    file: &str,
+    supplied: &BTreeSet<String>,
+) {
+    if !supplied.contains(file) {
+        return;
+    }
+    let addition = format!("Supplied: {file}");
+    match notes.get_mut(&number) {
+        Some(note) => {
+            note.push(' ');
+            note.push_str(&addition);
+        }
+        None => {
+            notes.insert(number, addition);
+        }
+    }
 }
 
 fn latest_deed_book_page(transfers: &[Transfer]) -> Option<String> {
@@ -727,7 +763,13 @@ mod tests {
     #[test]
     fn a_no_permit_paste_notes_that_wwdocs_was_checked() {
         let permits = permit_fixture("wwdocs-none.html", "999-999-10001");
-        let notes = build_offline_notes("KILLINGTON", Some(&permits), None, "2026-12-01");
+        let notes = build_offline_notes(
+            "KILLINGTON",
+            Some(&permits),
+            None,
+            "2026-12-01",
+            &BTreeSet::new(),
+        );
 
         let note = notes.get(&1).expect("item 1 note");
         assert!(note.contains("Checked via WWDocs on 2026-12-01"));
@@ -738,7 +780,13 @@ mod tests {
     #[test]
     fn a_found_permit_paste_notes_the_number_and_certificate() {
         let permits = permit_fixture("wwdocs-permit.html", "999-999-10002");
-        let notes = build_offline_notes("KILLINGTON", Some(&permits), None, "2026-12-01");
+        let notes = build_offline_notes(
+            "KILLINGTON",
+            Some(&permits),
+            None,
+            "2026-12-01",
+            &BTreeSet::new(),
+        );
 
         let note = notes.get(&1).expect("item 1 note");
         assert!(note.contains("permit WW-9-9999"));
@@ -747,8 +795,9 @@ mod tests {
 
     #[test]
     fn the_tax_appeal_note_is_killington_only() {
-        let killington = build_offline_notes("KILLINGTON", None, None, "2026-12-01");
-        let other_town = build_offline_notes("EXAMPLE", None, None, "2026-12-01");
+        let killington =
+            build_offline_notes("KILLINGTON", None, None, "2026-12-01", &BTreeSet::new());
+        let other_town = build_offline_notes("EXAMPLE", None, None, "2026-12-01", &BTreeSet::new());
 
         assert!(
             killington
@@ -761,12 +810,60 @@ mod tests {
     #[test]
     fn a_non_killington_permit_paste_still_gets_the_wwdocs_note() {
         let permits = permit_fixture("wwdocs-permit.html", "999-999-10002");
-        let notes = build_offline_notes("EXAMPLE", Some(&permits), None, "2026-12-01");
+        let notes = build_offline_notes(
+            "EXAMPLE",
+            Some(&permits),
+            None,
+            "2026-12-01",
+            &BTreeSet::new(),
+        );
 
         let note = notes.get(&1).expect("item 1 note");
         assert!(note.contains("Checked via WWDocs on 2026-12-01"));
         assert!(note.contains("permit WW-9-9999"));
         assert!(!notes.contains_key(&15));
+    }
+
+    #[test]
+    fn supplied_town_site_and_permit_files_are_named_in_the_notes() {
+        let mut supplied = BTreeSet::new();
+        supplied.insert(PERMITS_FILE.to_string());
+        supplied.insert(SURVEY_FILE.to_string());
+        supplied.insert(ZONING_FILE.to_string());
+        supplied.insert(TAX_BILL_FILE.to_string());
+
+        let notes = build_offline_notes("EXAMPLE", None, None, "2026-12-01", &supplied);
+
+        assert_eq!(
+            notes.get(&1).map(String::as_str),
+            Some("Supplied: records/permits/wwdocs-project.pdf")
+        );
+        assert_eq!(
+            notes.get(&3).map(String::as_str),
+            Some("Supplied: records/site/survey.pdf")
+        );
+        assert_eq!(
+            notes.get(&6).map(String::as_str),
+            Some("Supplied: records/town/zoning.pdf")
+        );
+        assert_eq!(
+            notes.get(&15).map(String::as_str),
+            Some("Supplied: records/town/tax-bill.pdf")
+        );
+        assert!(!notes.contains_key(&7));
+    }
+
+    #[test]
+    fn a_supplied_file_appends_to_an_existing_note() {
+        let permits = permit_fixture("wwdocs-permit.html", "999-999-10002");
+        let mut supplied = BTreeSet::new();
+        supplied.insert(PERMITS_FILE.to_string());
+
+        let notes = build_offline_notes("EXAMPLE", Some(&permits), None, "2026-12-01", &supplied);
+
+        let note = notes.get(&1).expect("item 1 note");
+        assert!(note.contains("Checked via WWDocs"));
+        assert!(note.contains("Supplied: records/permits/wwdocs-project.pdf"));
     }
 
     #[test]

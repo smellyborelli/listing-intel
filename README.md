@@ -82,15 +82,36 @@ xattr -d com.apple.quarantine bin/listing-intel
 | `listing-intel report --assessor-paste FILE` | Attach a saved VGSI assessor parcel page to the pack |
 | `listing-intel report --permits-paste FILE` | Attach a saved VTDEC WWDocs results or project page |
 | `listing-intel report --deed-paste FILE` | Attach RECORDhub deed index rows copied into a TSV or CSV |
-| `listing-intel report --assessor-pdf FILE` | Copy a saved VGSI card to `records/assessor-card.pdf` |
-| `listing-intel report --permits-pdf FILE` | Copy a saved WWDocs project page to `records/wwdocs-project.pdf` |
-| `listing-intel report --plans-dir DIR` | Copy every PDF in the folder to `records/plans/` |
-| `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed-index.pdf` |
+| `listing-intel report --records-dir DIR` | Copy saved records into the category tree |
+| `listing-intel report --assessor-pdf FILE` | Copy a saved VGSI card to `records/assessor/assessor-card.pdf` |
+| `listing-intel report --permits-pdf FILE` | Copy a saved WWDocs project page to `records/permits/wwdocs-project.pdf` |
+| `listing-intel report --plans-dir DIR` | Copy every PDF in the folder to `records/permits/plans/` |
+| `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed/deed-index.pdf` |
 | `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
 
 The report also takes `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out` or `--desktop`, it writes to `reports/<address-slug>/`.
 
-The four PDF flags copy files a person already saved. The tool never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`. Every pack writes `records/manifest.csv` with the columns `record,file,source,url,retrieved_at,status`; an unsupplied record is a `missing` row with a save instruction. The Markdown and HTML open with a ten-row deal sheet and carry a Records section with the manifest table and the applicable parcel, permit, deed, and survey links.
+The PDF flags and `--records-dir` copy files a person already saved. The tool never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`. Every pack writes `records/manifest.csv`; an unsupplied canonical record is a `missing` row with a save instruction. The Markdown and HTML open with a ten-row deal sheet and carry a Records section with the category table, the missing list, and the applicable parcel, permit, deed, and survey links.
+
+## Records tree
+
+`report` keeps saved records under `records/` in this tree:
+
+```
+records/assessor/assessor-card.pdf
+records/permits/wwdocs-project.pdf
+records/permits/plans/<file>
+records/deed/deed-index.pdf
+records/town/<file>
+records/site/<file>
+records/construction/<file>
+records/market/<file>
+records/other/<file>
+```
+
+Use `--records-dir DIR` to copy one folder of saved files. The walk is recursive. A top-level subfolder named for a category keeps its relative subpath. A file at the top level goes to `other/`. An unknown top-level subfolder goes to `other/<folder>/`. The tool copies only regular files, skips symlinks, and names an unreadable entry as a gap. A duplicate name gets `-2`, `-3` before the extension.
+
+The manifest has the columns `category,record,file,source,url,retrieved_at,status`. `record` is the file stem for a saved file, or the canonical slot name. `url` is the known source URL or blank. `retrieved_at` is the pack date. Each canonical file has a `missing` row when absent: the assessor card, the WWDocs project, the plans, the deed index, the town tax bill, warrant, zoning, certificate of occupancy, road class, and utilities, the site survey and site plan, and the construction bids.
 
 ## Adding a town
 

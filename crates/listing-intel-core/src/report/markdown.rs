@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 
 use crate::offline::Bucket;
-use crate::report::{ParcelLinks, ReportData, deal_sheet_rows, money, money_float, trim_number};
+use crate::report::{
+    ParcelLinks, RecordCategory, ReportData, deal_sheet_rows, money, money_float, trim_number,
+};
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
 use crate::town::{LAND_SURVEY_URL, PARCEL_VIEWER_URL};
@@ -55,12 +57,14 @@ fn section_records(out: &mut String, data: &ReportData) {
 
     match &data.records {
         Some(records) => {
-            let rows: Vec<Vec<String>> = records
-                .rows
+            let mut sorted: Vec<&crate::report::RecordRow> = records.rows.iter().collect();
+            sorted.sort_by_key(|row| row.category);
+            let rows: Vec<Vec<String>> = sorted
                 .iter()
                 .map(|row| {
                     vec![
-                        row.record.clone(),
+                        row.category.label().to_string(),
+                        row.display.clone(),
                         if row.file.is_empty() {
                             "not saved".to_string()
                         } else {
@@ -71,18 +75,32 @@ fn section_records(out: &mut String, data: &ReportData) {
                     ]
                 })
                 .collect();
-            table(out, &["Record", "File", "Source", "Status"], &rows);
+            table(
+                out,
+                &["Category", "Record", "File", "Source", "Status"],
+                &rows,
+            );
 
             if records.missing.is_empty() {
                 out.push_str("**Missing:** none.\n\n");
             } else {
-                let missing = records
-                    .missing
-                    .iter()
-                    .map(|record| format!("{} — {}.", record.record, record.instruction))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let _ = writeln!(out, "**Missing:** {missing}\n");
+                out.push_str("**Missing:**\n\n");
+                for category in RecordCategory::ALL {
+                    for record in records
+                        .missing
+                        .iter()
+                        .filter(|record| record.category == category)
+                    {
+                        let _ = writeln!(
+                            out,
+                            "- {}: {} — {}",
+                            category.label(),
+                            record.record,
+                            record.instruction
+                        );
+                    }
+                }
+                out.push('\n');
             }
         }
         None => out.push_str("No record staging ran. See `records/manifest.csv`.\n\n"),

@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 
 use crate::offline::Bucket;
 use crate::report::{
-    ParcelLinks, ReportData, WORKSHEET_DATE, deal_sheet_rows, money, money_float, trim_number,
+    ParcelLinks, RecordCategory, ReportData, WORKSHEET_DATE, deal_sheet_rows, money, money_float,
+    trim_number,
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
@@ -92,12 +93,14 @@ fn section_records(out: &mut String, data: &ReportData) {
 
     match &data.records {
         Some(records) => {
-            let rows = records
-                .rows
+            let mut sorted: Vec<&crate::report::RecordRow> = records.rows.iter().collect();
+            sorted.sort_by_key(|row| row.category);
+            let rows = sorted
                 .iter()
                 .map(|row| {
                     vec![
-                        row.record.clone(),
+                        row.category.label().to_string(),
+                        row.display.clone(),
                         if row.file.is_empty() {
                             "not saved".to_string()
                         } else {
@@ -108,18 +111,32 @@ fn section_records(out: &mut String, data: &ReportData) {
                     ]
                 })
                 .collect();
-            table(out, &["Record", "File", "Source", "Status"], rows);
+            table(
+                out,
+                &["Category", "Record", "File", "Source", "Status"],
+                rows,
+            );
 
             if records.missing.is_empty() {
                 out.push_str("<p><strong>Missing:</strong> none.</p>\n");
             } else {
-                let missing = records
-                    .missing
-                    .iter()
-                    .map(|record| format!("{} — {}.", record.record, record.instruction))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let _ = writeln!(out, "<p><strong>Missing:</strong> {}</p>", esc(&missing));
+                out.push_str("<p><strong>Missing:</strong></p>\n<ul>\n");
+                for category in RecordCategory::ALL {
+                    for record in records
+                        .missing
+                        .iter()
+                        .filter(|record| record.category == category)
+                    {
+                        let _ = writeln!(
+                            out,
+                            "<li>{}: {} — {}</li>",
+                            esc(category.label()),
+                            esc(&record.record),
+                            esc(&record.instruction)
+                        );
+                    }
+                }
+                out.push_str("</ul>\n");
             }
         }
         None => {
