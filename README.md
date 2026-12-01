@@ -4,68 +4,46 @@ listing-intel builds a property research pack for a Vermont listing or buyer. Gi
 
 ## For the friend
 
-1. Download the ZIP.
-2. Unzip it.
-3. Open the folder in Google Antigravity.
-4. Paste the setup prompt below into a new chat.
+1. Download the ZIP and unzip it.
+2. In Terminal, from the unzipped folder:
 
-The prompt installs the binary and starts the skill. Then one address makes a
-property pack.
+   ```sh
+   bash scripts/install-skill.sh
+   ```
+
+3. Restart Antigravity.
+4. In a new chat, paste the setup prompt below.
+
+The installer puts the skill in `~/.agents/skills/listing-intel` with the CLI
+and the OCR helper in its `bin/`. Antigravity loads it by name. Then one address
+makes a pack.
 
 ## Setup prompt
 
-Copy this whole block into Antigravity after opening the folder:
+Copy this block into Antigravity:
 
 ```text
-Work in this folder. Read .agents/skills/listing-intel/SKILL.md and follow it.
-
-If `bin/listing-intel --version` does not print `listing-intel 0.5.0` or newer, run:
-
-mkdir -p bin
-curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
-curl -fsSL -o bin/listing-intel-ocr https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-ocr-universal-apple-darwin
-chmod +x bin/listing-intel bin/listing-intel-ocr
-bin/listing-intel --version
-bin/listing-intel-ocr --version
-
-The version check covers the CLI. A missing OCR helper is a soft gap. The pack
-still builds, and documents are indexed without text.
-
-Do not use Tavily, Firecrawl, web search, or a browser to look up property data.
-The local CLI does the network work. Never fetch gis.vgsi.com, anrweb.vt.gov, or
-recordhub.cottsystems.com.
-
-Ask me for one Vermont property address. Then run:
-
-bin/listing-intel report --address "<address>" --desktop
-
-Read the report and give me the deal sheet first, then the named gaps.
-
-Then run:
-
-bin/listing-intel cards --address "<address>"
-
-Give me the links and tell me exactly which PDFs to save. When I give you the
-files, rerun report with --assessor-pdf, --permits-pdf, --plans-dir, and
---deed-pdf. Never invent comps, rents, prices, or square footage. A missing
-value is a gap.
+Use the listing-intel skill. Ask me for one Vermont property address, then run
+its workflow. Present the chat snapshot, not the deal-sheet table. Show the
+pack path and open it. Do not stop at the report: run the Records loop for the
+assessor card, the town files, the WWDocs permits and plans, and the deed
+index, then rerun with --records-dir.
 ```
 
 ## Manual install
 
-Run these commands in the workspace folder:
+The one-command install above is the supported path. It copies the skill to
+`~/.agents/skills/listing-intel` and puts both binaries in that skill's `bin/`.
+
+To install only the binaries into another folder, for a project-local skill:
 
 ```sh
-mkdir -p bin
-curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
-curl -fsSL -o bin/listing-intel-ocr https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-ocr-universal-apple-darwin
-chmod +x bin/listing-intel bin/listing-intel-ocr
-bin/listing-intel --version
-bin/listing-intel-ocr --version
+bash scripts/install.sh [DIR]
 ```
 
-Or run `bash scripts/install.sh [DIR]`. The script downloads the latest CLI and
-OCR helper into `DIR/bin` and checks both.
+The script downloads the latest CLI and OCR helper into `DIR/bin` and checks
+both. To work inside a checkout instead, run it with `DIR` set to the repo
+root; `bin/listing-intel` then sits next to `.agents/skills`.
 
 If macOS blocks a binary, clear the quarantine flag:
 
