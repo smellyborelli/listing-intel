@@ -15,6 +15,7 @@ use commands::comps::CompsArgs;
 use commands::fixtures_dir;
 use commands::market::MarketArgs;
 use commands::offline::OfflineArgs;
+use commands::rentals::RentalsArgs;
 use commands::report::ReportArgs;
 use commands::town::TownArgs;
 
@@ -70,6 +71,17 @@ enum Command {
         /// Window end date in YYYY-MM-DD. Defaults to today.
         #[arg(long)]
         as_of: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Summarize the agent's rental CSV export.
+    Rentals {
+        /// Path to the rental CSV export.
+        #[arg(long)]
+        csv: PathBuf,
+        /// Remove this address from the rental set.
+        #[arg(long)]
+        subject_address: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -136,6 +148,9 @@ enum Command {
         /// Path to the MLS CSV export.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Path to the rental CSV export.
+        #[arg(long)]
+        rentals_csv: Option<PathBuf>,
         /// Subject living area for the size-only comp adjustment.
         #[arg(long)]
         subject_sqft: Option<f64>,
@@ -232,6 +247,15 @@ fn run(cli: Cli) -> Result<()> {
             as_of,
             json,
         }),
+        Command::Rentals {
+            csv,
+            subject_address,
+            json,
+        } => commands::rentals::run(RentalsArgs {
+            csv,
+            subject_address,
+            json,
+        }),
         Command::Market { zip, json, refresh } => {
             commands::market::run(MarketArgs { zip, json, refresh })
         }
@@ -272,6 +296,7 @@ fn run(cli: Cli) -> Result<()> {
             town,
             zip,
             csv,
+            rentals_csv,
             subject_sqft,
             sqft,
             tier,
@@ -293,6 +318,7 @@ fn run(cli: Cli) -> Result<()> {
             town,
             zip,
             csv,
+            rentals_csv,
             subject_sqft,
             sqft,
             tier,

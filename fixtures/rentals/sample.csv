@@ -1,0 +1,5 @@
+address,rent,beds,baths,sqft,date
+1 Sample Road,"$2,400",3,2,1200,2026-01-15
+2 Sample Road,2500,2,1,900,02/01/2026
+3 Sample Road,"$2,200",3,2,1100,
+4 Sample Road,not a rent,2,1,800,2026-03-01

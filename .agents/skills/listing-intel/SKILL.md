@@ -39,7 +39,7 @@ If `bin/listing-intel` is missing, run Setup first. Then:
 3. Say what is missing and what would improve the pack: the MLS sold CSV export
    and the living area for the build stack.
 
-Never invent comps, prices, or square footage. A missing value is a gap.
+Never invent comps, rents, prices, or square footage. A missing value is a gap.
 Do not invent a sample address.
 
 ## Setup
@@ -83,25 +83,32 @@ build stack, and assemble the pack.
    bin/listing-intel comps --csv export.csv --subject-address "<address>" --subject-sqft <sqft>
    ```
 
-4. Read market history for the ZIP.
+4. Export the rentals the agent holds to CSV, then summarize them. Pass the
+   subject address so its own row is removed from the rental set.
+
+   ```sh
+   bin/listing-intel rentals --csv rentals.csv --subject-address "<address>"
+   ```
+
+5. Read market history for the ZIP.
 
    ```sh
    bin/listing-intel market --zip <zip>
    ```
 
-5. Get the planning cost stack for a living area and tier.
+6. Get the planning cost stack for a living area and tier.
 
    ```sh
    bin/listing-intel build --sqft <sqft> --tier custom
    ```
 
-6. Print the 15 facts that are not on the internet, with a route for each.
+7. Print the 15 facts that are not on the internet, with a route for each.
 
    ```sh
    bin/listing-intel offline --address "<address>"
    ```
 
-7. Print the town query cards, then paste the saved pages back.
+8. Print the town query cards, then paste the saved pages back.
 
    ```sh
    bin/listing-intel cards --address "<address>"
@@ -158,10 +165,10 @@ build stack, and assemble the pack.
    that was not supplied is a `missing` row with a save instruction, never an
    empty success.
 
-8. Assemble the full pack.
+9. Assemble the full pack.
 
    ```sh
-   bin/listing-intel report --address "<address>" --csv export.csv --subject-sqft <sqft> --sqft <sqft> --tier custom --desktop
+   bin/listing-intel report --address "<address>" --csv export.csv --rentals-csv rentals.csv --subject-sqft <sqft> --sqft <sqft> --tier custom --desktop
    ```
 
    Add `--ptt-year YYYY` for one year of the state Property Transfer Tax
@@ -173,7 +180,11 @@ The export must have `address`, `status`, `close_date`, and `close_price`.
 Optional columns are `list_price`, `dom`, `beds`, `baths`, `sqft`, `year_built`,
 `lot_acres`, `property_type`, and `mls_id`. Names are case-insensitive; spaces
 and underscores are ignored. A missing optional column becomes a named gap, not
-a zero. The full contract is in `docs/csv-columns.md`.
+a zero.
+
+The rental export must have `address` and `rent`. Optional columns are `beds`,
+`baths`, `sqft`, and `date`. The same rules apply. The full contract for both
+exports is in `docs/csv-columns.md`.
 
 ## Records tree
 
@@ -221,10 +232,12 @@ It also writes the saved records folder:
   `category,record,file,source,url,retrieved_at,status` and status `present`
   or `missing`
 
-The Markdown and HTML open with a ten-row deal sheet, then carry a Records
+The Markdown and HTML open with an eleven-row deal sheet, then carry a Records
 section with the category table, the missing list, and the applicable links:
 Vermont Parcel Viewer, VGSI, WWDocs, RECORDhub, the town permit portal, and the
-Vermont Land Survey Library.
+Vermont Land Survey Library. The eleventh deal-sheet row gives the rental
+count, the median rent, and the median rent per square foot from the rental
+CSV. It reads `not in the pack` when no rental CSV was passed.
 
 Pass `--desktop` to write the pack to `~/Desktop/listing-intel-<address-slug>/`.
 Pass `--out DIR` to choose another directory. Without either, the pack lands in

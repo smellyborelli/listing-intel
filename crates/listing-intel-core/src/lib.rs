@@ -4,6 +4,7 @@ pub mod build;
 pub mod comps;
 pub mod error;
 pub mod offline;
+pub mod rentals;
 pub mod report;
 pub mod sources;
 pub mod town;
@@ -22,6 +23,10 @@ pub use error::{Error, Result};
 pub use offline::{
     Bucket, BucketCounts, OfflineChecklist, OfflineItem, OfflineReport, Portal,
     load_offline_checklist, offline_report,
+};
+pub use rentals::{
+    LoadedRentals, RentalColumn, RentalCsvSource, RentalStats, RentalsOptions, RentalsReport,
+    RentalsSource, analyze as analyze_rentals, parse_reader as parse_rentals_reader,
 };
 pub use report::{
     ASSESSOR_FILE, BIDS_FILE, CERTIFICATE_OF_OCCUPANCY_FILE, DEED_FILE, MANIFEST_FILE,
@@ -57,7 +62,8 @@ pub use town::{
     lookup_town, not_configured_gap, town_config,
 };
 pub use types::{
-    Comp, MarketGap, MarketPoint, MarketReport, Parcel, ParcelReport, SourceRef, Transfer,
+    Comp, MarketGap, MarketPoint, MarketReport, Parcel, ParcelReport, RentalComp, SourceRef,
+    Transfer,
 };
 
 /// Returns the crate version.

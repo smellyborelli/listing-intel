@@ -42,8 +42,8 @@ bin/listing-intel cards --address "<address>"
 
 Give me the links and tell me exactly which PDFs to save. When I give you the
 files, rerun report with --assessor-pdf, --permits-pdf, --plans-dir, and
---deed-pdf. Never invent comps, prices, or square footage. A missing value is a
-gap.
+--deed-pdf. Never invent comps, rents, prices, or square footage. A missing
+value is a gap.
 ```
 
 ## Manual install
@@ -72,6 +72,7 @@ xattr -d com.apple.quarantine bin/listing-intel
 | `listing-intel parcel --address ADDR` | Resolve the parcel, owner, acreage, values, and transfers |
 | `listing-intel ptt --span SPAN --year YYYY` | Read one year of the state Property Transfer Tax archive |
 | `listing-intel comps --csv FILE` | Filter and summarize the MLS CSV export |
+| `listing-intel rentals --csv FILE` | Summarize the rental CSV export |
 | `listing-intel market --zip <zip>` | Read ZHVI, inventory, median sale, HPI, and mortgage history |
 | `listing-intel build --sqft N --tier custom` | Show the cost stack and all-in planning ranges |
 | `listing-intel offline --address ADDR` | List the 15 facts that are not on the net, with a route for each |
@@ -89,9 +90,9 @@ xattr -d com.apple.quarantine bin/listing-intel
 | `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed/deed-index.pdf` |
 | `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
 
-The report also takes `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out` or `--desktop`, it writes to `reports/<address-slug>/`.
+The report also takes `--rentals-csv`, `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out` or `--desktop`, it writes to `reports/<address-slug>/`.
 
-The PDF flags and `--records-dir` copy files a person already saved. The tool never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`. Every pack writes `records/manifest.csv`; an unsupplied canonical record is a `missing` row with a save instruction. The Markdown and HTML open with a ten-row deal sheet and carry a Records section with the category table, the missing list, and the applicable parcel, permit, deed, and survey links.
+The PDF flags and `--records-dir` copy files a person already saved. The tool never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`. Every pack writes `records/manifest.csv`; an unsupplied canonical record is a `missing` row with a save instruction. The Markdown and HTML open with an eleven-row deal sheet and carry a Records section with the category table, the missing list, and the applicable parcel, permit, deed, and survey links. The eleventh deal-sheet row gives the rental count, the median rent, and the median rent per square foot from the rental CSV. It reads `not in the pack` when no rental CSV was passed.
 
 ## Records tree
 
@@ -125,7 +126,7 @@ permit_portal_url = "<portal URL>"
 
 ## Free data rule
 
-Every source is free and public. The tool uses no paid data key and no paid model key. It does not scrape portals that forbid scraping. Comps come from the agent's own MLS export, which the agent is licensed to use.
+Every source is free and public. The tool uses no paid data key and no paid model key. It does not scrape portals that forbid scraping. Comps come from the agent's own MLS export, and rentals from the agent's own rental export, which the agent is licensed to use.
 
 ## Limits
 
@@ -145,5 +146,5 @@ crates/listing-intel-cli/       binary: the listing-intel command
 .github/workflows/              CI and release jobs
 scripts/install.sh              download the latest release
 fixtures/                       offline test data
-docs/csv-columns.md             MLS CSV column contract
+docs/csv-columns.md             MLS and rental CSV column contract
 ```

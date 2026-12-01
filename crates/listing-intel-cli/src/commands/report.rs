@@ -7,12 +7,12 @@ use listing_intel_core::sources::{fema, fred, zillow};
 use listing_intel_core::{
     CERTIFICATE_OF_OCCUPANCY_FILE, CompsOptions, CsvSource, DEED_FILE, DeedReport, Error,
     HttpTransport, MarketReport, PERMITS_FILE, ParcelLinks, PermitQuery, PermitReport,
-    PermitStatus, RecordContext, RecordSources, ReportData, ReportGap, Result, SURVEY_FILE,
-    TAX_BILL_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE, ZONING_FILE, analyze,
-    build_stack, canonical_zip_url, default_cache_dir, default_town_cache_dir, lookup_town,
-    not_configured_gap, offline_report, parse_assessor_card, parse_deed_paste, parse_permit_page,
-    prepare_records, retrieved_at_today, slug_from_address, supplied_canonical, town_config,
-    transfers_for_span, zip_from_address,
+    PermitStatus, RecordContext, RecordSources, RentalCsvSource, RentalsOptions, ReportData,
+    ReportGap, Result, SURVEY_FILE, TAX_BILL_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE,
+    ZONING_FILE, analyze, analyze_rentals, build_stack, canonical_zip_url, default_cache_dir,
+    default_town_cache_dir, lookup_town, not_configured_gap, offline_report, parse_assessor_card,
+    parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today, slug_from_address,
+    supplied_canonical, town_config, transfers_for_span, zip_from_address,
 };
 
 use super::cards::WWDOCS_ORIGIN;
@@ -25,6 +25,7 @@ pub struct ReportArgs {
     pub town: Option<String>,
     pub zip: Option<String>,
     pub csv: Option<PathBuf>,
+    pub rentals_csv: Option<PathBuf>,
     pub subject_sqft: Option<f64>,
     pub sqft: Option<u32>,
     pub tier: String,
@@ -205,6 +206,31 @@ pub fn run(args: ReportArgs) -> Result<()> {
         }
     } else {
         gaps.push(missing_comps_gap());
+    }
+
+    let mut rentals = None;
+    let mut rentals_retrieved_at = None;
+    let rentals_csv_path = args
+        .rentals_csv
+        .as_ref()
+        .map(|path| path.display().to_string());
+    if let Some(csv) = &args.rentals_csv {
+        let source = RentalCsvSource::new(csv.clone());
+        let options = RentalsOptions {
+            subject_address: Some(address.clone()),
+        };
+        match analyze_rentals(&source, &options) {
+            Ok(report) => {
+                rentals = Some(report);
+                rentals_retrieved_at = Some(generated_at.clone());
+            }
+            Err(error) => gaps.push(ReportGap {
+                section: "Rentals".to_string(),
+                message: error.to_string(),
+            }),
+        }
+    } else {
+        gaps.push(missing_rentals_gap());
     }
 
     let market = if args.offline {
@@ -498,6 +524,9 @@ pub fn run(args: ReportArgs) -> Result<()> {
         comps,
         comps_retrieved_at,
         csv_path,
+        rentals,
+        rentals_retrieved_at,
+        rentals_csv_path,
         market,
         build,
         flood,
@@ -663,6 +692,14 @@ fn missing_comps_gap() -> ReportGap {
     }
 }
 
+fn missing_rentals_gap() -> ReportGap {
+    ReportGap {
+        section: "Rentals".to_string(),
+        message: "No rental CSV was supplied. Export rental comps and pass --rentals-csv."
+            .to_string(),
+    }
+}
+
 fn zero_value_gap(vcgi_total: Option<i64>, town_assessed: Option<i64>) -> Option<ReportGap> {
     if vcgi_total != Some(0) {
         return None;
@@ -731,6 +768,17 @@ mod tests {
         assert_eq!(gap.section, "Comps");
         assert!(gap.message.contains("--csv"));
         assert!(gap.message.contains("no comps"));
+    }
+
+    #[test]
+    fn missing_rental_csv_adds_the_named_rentals_gap() {
+        let gap = missing_rentals_gap();
+
+        assert_eq!(gap.section, "Rentals");
+        assert_eq!(
+            gap.message,
+            "No rental CSV was supplied. Export rental comps and pass --rentals-csv."
+        );
     }
 
     #[test]

@@ -241,7 +241,7 @@ impl HeaderIndex {
 }
 
 /// Header identity: lowercase, no spaces, no underscores, no byte-order mark.
-fn normalize_header(value: &str) -> String {
+pub(crate) fn normalize_header(value: &str) -> String {
     value
         .trim_start_matches('\u{feff}')
         .to_ascii_lowercase()
@@ -282,7 +282,7 @@ pub fn parse_price(raw: &str) -> Option<f64> {
     cleaned.parse().ok()
 }
 
-fn parse_number(raw: &str) -> Option<f64> {
+pub(crate) fn parse_number(raw: &str) -> Option<f64> {
     let cleaned: String = raw
         .chars()
         .filter(|character| !matches!(character, ',') && !character.is_whitespace())

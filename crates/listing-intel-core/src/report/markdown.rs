@@ -35,6 +35,7 @@ pub fn render(data: &ReportData) -> String {
     section_permits(&mut out, data);
     section_records(&mut out, data);
     section_comps(&mut out, data);
+    section_rentals(&mut out, data);
     section_market(&mut out, data);
     section_build(&mut out, data);
     section_flood(&mut out, data);
@@ -998,6 +999,89 @@ fn section_comps(out: &mut String, data: &ReportData) {
         None => out.push_str("No comps were read. See the gaps below.\n\n"),
     }
     gaps_for(out, data, "Comps");
+}
+
+fn section_rentals(out: &mut String, data: &ReportData) {
+    out.push_str("## Rentals\n\n");
+    match &data.rentals {
+        Some(rentals) => {
+            let date = data
+                .rentals_retrieved_at
+                .as_deref()
+                .unwrap_or(&data.generated_at);
+            let source = "rental CSV";
+            let path = data.rentals_csv_path.as_deref().unwrap_or("not reported");
+            let _ = writeln!(
+                out,
+                "Source: {source} export at `{path}`. Retrieved {date}."
+            );
+            out.push('\n');
+            let _ = writeln!(out, "{}", rentals.summary_line());
+            out.push('\n');
+
+            if rentals.comps.is_empty() {
+                out.push_str("No rental comps reached the rental set.\n\n");
+            } else {
+                let rows: Vec<Vec<String>> = rentals
+                    .comps
+                    .iter()
+                    .map(|comp| {
+                        let rent_per_sqft = comp
+                            .sqft
+                            .filter(|sqft| *sqft > 0.0)
+                            .map(|sqft| money_float(Some(comp.rent / sqft)))
+                            .unwrap_or_else(|| "not reported".to_string());
+                        vec![
+                            comp.address.clone(),
+                            money_float(Some(comp.rent)),
+                            comp.beds
+                                .map(trim_number)
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            comp.baths
+                                .map(trim_number)
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            comp.sqft
+                                .map(trim_number)
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            rent_per_sqft,
+                            comp.date
+                                .clone()
+                                .unwrap_or_else(|| "not reported".to_string()),
+                        ]
+                    })
+                    .collect();
+                table(
+                    out,
+                    &[
+                        "Address",
+                        "Rent",
+                        "Beds",
+                        "Baths",
+                        "Sqft",
+                        "Rent/sqft",
+                        "Date",
+                    ],
+                    &rows,
+                );
+            }
+
+            for gap in &rentals.gaps {
+                let _ = writeln!(out, "- {}", gap.message);
+            }
+            if !rentals.gaps.is_empty() {
+                out.push('\n');
+            }
+        }
+        None => {
+            let has_gap = data.gaps.iter().any(|gap| gap.section == "Rentals");
+            if !has_gap {
+                out.push_str(
+                    "No rental CSV was supplied. Export rental comps and pass --rentals-csv.\n\n",
+                );
+            }
+            gaps_for(out, data, "Rentals");
+        }
+    }
 }
 
 fn section_market(out: &mut String, data: &ReportData) {

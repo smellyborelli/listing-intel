@@ -9,6 +9,7 @@ No real parcel data is stored here.
   pages, and a deed index TSV.
 - `market/` — Zillow ZHVI and FRED mortgage samples.
 - `comps/sample.csv` — an MLS export with mixed column names and formats.
+- `rentals/sample.csv` — a rental export with mixed formats and one skipped row.
 - `ptt/sample.xml` — one Property Transfer Tax return.
 
 The parsers do not care about the values. Reproduce a parsing question by

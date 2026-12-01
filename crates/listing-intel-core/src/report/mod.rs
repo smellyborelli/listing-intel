@@ -26,6 +26,7 @@ use crate::build::BuildStack;
 use crate::comps::CompsReport;
 use crate::error::{Error, Result};
 use crate::offline::OfflineReport;
+use crate::rentals::RentalsReport;
 use crate::sources::fema::FloodReport;
 use crate::sources::vcgi::{PARCEL_LAYER, TRANSFER_LAYER};
 use crate::town::TownRecord;
@@ -100,6 +101,9 @@ pub struct ReportData {
     pub comps: Option<CompsReport>,
     pub comps_retrieved_at: Option<String>,
     pub csv_path: Option<String>,
+    pub rentals: Option<RentalsReport>,
+    pub rentals_retrieved_at: Option<String>,
+    pub rentals_csv_path: Option<String>,
     pub market: Option<MarketReport>,
     pub build: Option<BuildStack>,
     pub flood: Option<FloodReport>,
@@ -407,6 +411,50 @@ impl ReportData {
                             .as_deref()
                             .unwrap_or("date not reported"),
                         money(comp.comp.close_price as i64)
+                    ),
+                    url.clone(),
+                    date.clone(),
+                ));
+            }
+        }
+
+        if let Some(rentals) = &self.rentals {
+            let date = self
+                .rentals_retrieved_at
+                .clone()
+                .unwrap_or_else(|| generated_at.clone());
+            let url = self.rentals_csv_path.clone().unwrap_or_default();
+            let source = "rental CSV";
+            rows.push(SourceRow::new(
+                source,
+                format!("Rental comps kept {}", rentals.count),
+                url.clone(),
+                date.clone(),
+            ));
+            if let Some(value) = rentals.median_rent {
+                rows.push(SourceRow::new(
+                    source,
+                    format!("Median rent {}", money_float(Some(value))),
+                    url.clone(),
+                    date.clone(),
+                ));
+            }
+            if let Some(value) = rentals.rent_per_sqft {
+                rows.push(SourceRow::new(
+                    source,
+                    format!("Median rent per square foot {}", money_float(Some(value))),
+                    url.clone(),
+                    date.clone(),
+                ));
+            }
+            for comp in &rentals.comps {
+                rows.push(SourceRow::new(
+                    source,
+                    format!(
+                        "Rental {} {} {}",
+                        comp.address,
+                        comp.date.as_deref().unwrap_or("date not reported"),
+                        money_float(Some(comp.rent))
                     ),
                     url.clone(),
                     date.clone(),
@@ -761,6 +809,11 @@ pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
         ),
         deal_row("Comps: count, median, range", deal_comps(data), "MLS CSV"),
         deal_row(
+            "Rentals: count, median rent, rent/sqft",
+            deal_rentals(data),
+            "rental CSV",
+        ),
+        deal_row(
             "Records: present count, missing count",
             deal_records(data),
             "records",
@@ -995,6 +1048,25 @@ fn deal_comps(data: &ReportData) -> String {
     format!("{count}; {median}; {range}")
 }
 
+fn deal_rentals(data: &ReportData) -> String {
+    let Some(rentals) = &data.rentals else {
+        return NOT_IN_PACK.to_string();
+    };
+    if rentals.count == 0 {
+        return format!("0 rentals; median {NOT_IN_PACK}; rent/sqft {NOT_IN_PACK}");
+    }
+    let count = format!("{} rentals", rentals.count);
+    let median = rentals
+        .median_rent
+        .map(|value| format!("median {}", money_float(Some(value))))
+        .unwrap_or_else(|| format!("median {NOT_IN_PACK}"));
+    let per_sqft = rentals
+        .rent_per_sqft
+        .map(|value| format!("rent/sqft {}", money_float(Some(value))))
+        .unwrap_or_else(|| format!("rent/sqft {NOT_IN_PACK}"));
+    format!("{count}; {median}; {per_sqft}")
+}
+
 fn deal_records(data: &ReportData) -> String {
     match &data.records {
         Some(records) => format!(
@@ -1091,6 +1163,18 @@ mod tests {
             },
         )
         .expect("sample comps")
+    }
+
+    fn rentals() -> RentalsReport {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rentals/sample.csv");
+        crate::rentals::analyze(
+            &crate::rentals::RentalCsvSource::new(path),
+            &crate::rentals::RentalsOptions {
+                subject_address: Some("1 Sample Road".to_string()),
+            },
+        )
+        .expect("sample rentals")
     }
 
     fn flood() -> FloodReport {
@@ -1208,6 +1292,9 @@ mod tests {
             comps: Some(comps()),
             comps_retrieved_at: Some("2026-11-30".to_string()),
             csv_path: Some("fixtures/comps/sample.csv".to_string()),
+            rentals: Some(rentals()),
+            rentals_retrieved_at: Some("2026-11-30".to_string()),
+            rentals_csv_path: Some("fixtures/rentals/sample.csv".to_string()),
             market: Some(market()),
             build: Some(build_stack(1100, "custom", false, false).expect("build stack")),
             flood: Some(flood()),
@@ -1252,6 +1339,7 @@ mod tests {
         for section in [
             "## Sale history",
             "## Comps",
+            "## Rentals",
             "## Market",
             "## Build",
             "## Flood",
@@ -1332,6 +1420,78 @@ mod tests {
 
         assert!(markdown.contains(&format!("- {message}")));
         assert!(html.contains(message));
+    }
+
+    #[test]
+    fn the_rentals_section_renders_the_table_and_summary() {
+        let text = markdown::render(&data());
+
+        assert!(text.contains("## Rentals"));
+        assert!(
+            text.contains("| Address | Rent | Beds | Baths | Sqft | Rent/sqft | Date |"),
+            "missing rental table header"
+        );
+        assert!(
+            text.contains("Count 2; median rent $2,350; range $2,200 to $2,500"),
+            "missing rental summary"
+        );
+        assert!(text.contains("2 Sample Road"));
+        assert!(text.contains("3 Sample Road"));
+        assert!(text.contains("4 Sample Road"), "skipped row not named");
+    }
+
+    #[test]
+    fn html_rentals_section_has_the_table_and_summary() {
+        let text = html::render(&data());
+
+        assert!(text.contains("<h2>Rentals</h2>"));
+        assert!(text.contains("<th>Rent</th>"));
+        assert!(text.contains("<th>Rent/sqft</th>"));
+        assert!(text.contains("<th>Date</th>"));
+        assert!(text.contains("$2,350"));
+    }
+
+    #[test]
+    fn the_deal_sheet_rental_row_renders_and_names_absence() {
+        let rows = deal_sheet_rows(&data());
+        let row = rows
+            .iter()
+            .find(|row| row[0].starts_with("Rentals:"))
+            .expect("rental deal row");
+        assert_eq!(row[2], "rental CSV");
+        assert_eq!(row[1], "2 rentals; median $2,350; rent/sqft $2.39");
+
+        let mut empty = data();
+        empty.rentals = None;
+        let rows = deal_sheet_rows(&empty);
+        let row = rows
+            .iter()
+            .find(|row| row[0].starts_with("Rentals:"))
+            .expect("rental deal row");
+        assert_eq!(row[1], NOT_IN_PACK);
+    }
+
+    #[test]
+    fn a_missing_rental_csv_renders_the_named_gap() {
+        let mut data = data();
+        data.rentals = None;
+        data.rentals_csv_path = None;
+        let message = "No rental CSV was supplied. Export rental comps and pass --rentals-csv.";
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains(message));
+        assert!(html.contains(message));
+    }
+
+    #[test]
+    fn data_json_rentals_matches_the_standalone_report() {
+        let value: serde_json::Value =
+            serde_json::from_str(&data().to_json_pretty().expect("json")).expect("parse");
+        let expected = serde_json::to_value(rentals()).expect("rentals json");
+
+        assert_eq!(value["rentals"], expected);
     }
 
     fn deed_fixture() -> Vec<crate::town::deed::DeedRow> {
@@ -1571,6 +1731,7 @@ mod tests {
             "deed",
             "offline_notes",
             "comps",
+            "rentals",
             "market",
             "build",
             "flood",
@@ -1635,10 +1796,10 @@ mod tests {
     }
 
     #[test]
-    fn the_deal_sheet_has_ten_sourced_rows() {
+    fn the_deal_sheet_has_eleven_sourced_rows() {
         let rows = deal_sheet_rows(&data());
 
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 11);
         assert!(rows.iter().all(|row| row.len() == 3));
         let sources: Vec<&str> = rows.iter().map(|row| row[2].as_str()).collect();
         assert_eq!(
@@ -1653,6 +1814,7 @@ mod tests {
                 "FEMA",
                 "WWDocs",
                 "MLS CSV",
+                "rental CSV",
                 "records",
             ]
         );
@@ -1666,6 +1828,7 @@ mod tests {
         empty.assessor = None;
         empty.permits = None;
         empty.comps = None;
+        empty.rentals = None;
         empty.flood = None;
         empty.records = None;
         empty.transfers.clear();

@@ -5,6 +5,7 @@ pub mod cards;
 pub mod comps;
 pub mod market;
 pub mod offline;
+pub mod rentals;
 pub mod report;
 pub mod town;
 

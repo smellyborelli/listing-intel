@@ -67,6 +67,22 @@ pub struct Comp {
     pub source: String,
 }
 
+/// One rental comp from the agent's rental CSV.
+///
+/// `date` is normalized to `YYYY-MM-DD`. `rent` is always present for a kept
+/// row; a row without a positive rent is skipped before this shape is used.
+/// Optional fields stay `None` when the export or the row does not carry them,
+/// and are never invented.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RentalComp {
+    pub address: String,
+    pub rent: f64,
+    pub beds: Option<f64>,
+    pub baths: Option<f64>,
+    pub sqft: Option<f64>,
+    pub date: Option<String>,
+}
+
 /// Where a figure came from and when it was retrieved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRef {

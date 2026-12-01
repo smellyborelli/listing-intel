@@ -66,3 +66,45 @@ size_adjusted_price = close_price * N / comp_sqft
 
 This is a `size-only naive adjustment`. It does not adjust for condition,
 garage, view, lot, or time. A comp without living area is reported unadjusted.
+
+# Rental comps CSV columns
+
+`listing-intel rentals --csv FILE` and `listing-intel report --rentals-csv FILE`
+read the rental export the agent creates from its own records. No scrape runs.
+Names are matched case-insensitively; spaces and underscores are ignored.
+
+## Required
+
+| Canonical | Accepted aliases |
+|---|---|
+| `address` | none |
+| `rent` | `monthly_rent`, `rent_amount` |
+
+A missing required column exits 2 and names every missing column.
+
+## Optional
+
+| Canonical | Accepted aliases |
+|---|---|
+| `beds` | `bedrooms` |
+| `baths` | `bathrooms` |
+| `sqft` | `living_area` |
+| `date` | `lease_date`, `listed_date` |
+
+A missing optional column is reported once as a gap. A stat that depends on it
+is omitted, never filled with a zero.
+
+## Values
+
+- Rent: `$`, commas, and whitespace are stripped before parsing. A value of
+  `2500`, `$2,500`, or `2,500.00` reads as 2500.
+- Sqft: commas and whitespace are stripped before parsing. A value of `1200`
+  or `1,200` reads as 1200.
+- Date: `YYYY-MM-DD` and `MM/DD/YYYY` are normalized to `YYYY-MM-DD`.
+- A row without a positive rent is skipped and named as a gap. It is not
+  counted as a zero.
+
+## Subject
+
+The row that matches `--subject-address` is removed from the rental set before
+the figures are computed, the same way the comps set removes the subject.
