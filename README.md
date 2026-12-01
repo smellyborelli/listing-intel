@@ -7,9 +7,44 @@ listing-intel builds a property research pack for a Vermont listing or buyer. Gi
 1. Download the ZIP.
 2. Unzip it.
 3. Open the folder in Google Antigravity.
-4. Type: "set up listing intel".
+4. Paste the setup prompt below into a new chat.
 
-The setup sentence installs the skill and downloads the binary. After that, one sentence makes a property pack.
+The prompt installs the binary and starts the skill. Then one address makes a
+property pack.
+
+## Setup prompt
+
+Copy this whole block into Antigravity after opening the folder:
+
+```text
+Work in this folder. Read .agents/skills/listing-intel/SKILL.md and follow it.
+
+If `bin/listing-intel --version` does not print `listing-intel 0.3.0` or newer, run:
+
+mkdir -p bin
+curl -fsSL -o bin/listing-intel https://github.com/smellyborelli/listing-intel/releases/latest/download/listing-intel-universal-apple-darwin
+chmod +x bin/listing-intel
+bin/listing-intel --version
+
+Do not use Tavily, Firecrawl, web search, or a browser to look up property data.
+The local CLI does the network work. Never fetch gis.vgsi.com, anrweb.vt.gov, or
+recordhub.cottsystems.com.
+
+Ask me for one Vermont property address. Then run:
+
+bin/listing-intel report --address "<address>"
+
+Read the report and give me the deal sheet first, then the named gaps.
+
+Then run:
+
+bin/listing-intel cards --address "<address>"
+
+Give me the links and tell me exactly which PDFs to save. When I give you the
+files, rerun report with --assessor-pdf, --permits-pdf, --plans-dir, and
+--deed-pdf. Never invent comps, prices, or square footage. A missing value is a
+gap.
+```
 
 ## Manual install
 
