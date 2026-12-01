@@ -801,11 +801,11 @@ mod tests {
 
     #[test]
     fn desktop_pack_dir_uses_the_address_slug() {
-        let dir = pack_dir_in(Path::new("/Users/test"), "3471 Route 4 Killington, VT");
+        let dir = pack_dir_in(Path::new("/Users/test"), "1 Test Road, Killington, VT");
 
         assert_eq!(
             dir,
-            PathBuf::from("/Users/test/Desktop/listing-intel-3471-route-4-killington-vt")
+            PathBuf::from("/Users/test/Desktop/listing-intel-1-test-road-killington-vt")
         );
     }
 

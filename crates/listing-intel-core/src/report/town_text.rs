@@ -416,25 +416,25 @@ ROW 05
         let mut rows: Vec<String> = (1..=20)
             .map(|index| format!("ROW {index:02} TOTAL 1048,700"))
             .collect();
-        rows.push("CINELLI FRANCESCA 40 BIGELOW LN 250000".to_string());
+        rows.push("TEST OWNER 40 TEST ROAD 250000".to_string());
         rows.extend((1..=5).map(|index| format!("TAIL {index:02} 1048,700")));
         let text = rows.join("\n");
 
         let (excerpt, matched) = excerpt(
             DocumentKind::GrandList,
             &text,
-            Some("CINELLI FRANCESCA"),
-            Some("40 BIGELOW LN"),
+            Some("TEST OWNER"),
+            Some("40 TEST ROAD"),
         );
 
         assert!(matched);
-        assert!(excerpt.contains("CINELLI FRANCESCA"));
+        assert!(excerpt.contains("TEST OWNER"));
     }
 
     #[test]
     fn the_house_number_matches_only_as_a_word() {
-        let lines = ["TOTAL 1048,700", "40 BIGELOW LN"];
-        let tokens = match_tokens(None, Some("40 BIGELOW LN"));
+        let lines = ["TOTAL 1048,700", "40 TEST ROAD"];
+        let tokens = match_tokens(None, Some("40 TEST ROAD"));
 
         assert_eq!(matching_lines(&lines, &tokens.address), vec![1]);
     }
