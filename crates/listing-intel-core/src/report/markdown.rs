@@ -1150,6 +1150,9 @@ fn section_flood(out: &mut String, data: &ReportData) {
                     ],
                 ];
                 table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
+                if let Some(note) = &flood.sample_note {
+                    let _ = writeln!(out, "Note: {note}");
+                }
             }
         }
         None => out.push_str("No flood lookup was returned. See the gaps below.\n\n"),

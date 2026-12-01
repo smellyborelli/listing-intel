@@ -854,34 +854,51 @@ fn deal_tax(data: &ReportData) -> String {
     let Some(town) = &data.town else {
         return NOT_IN_PACK.to_string();
     };
-    let estimate = match town.class.as_str() {
-        "resident" => town.resident_estimate,
-        "nonresident" => town.nonresident_estimate,
-        _ => None,
-    };
-    let rate = match town.class.as_str() {
-        "resident" => Some(town.rates.resident),
-        "nonresident" => Some(town.rates.nonresident),
-        _ => None,
-    };
-    let estimate = estimate
-        .map(|value| {
+    let fy = town.rates.fy;
+    let tax = match town.class.as_str() {
+        "resident" => town.resident_estimate.map(|value| {
             format!(
-                "FY{} {} estimate {}",
-                town.rates.fy,
-                town.class,
-                money_float(Some(value))
+                "FY{fy} resident estimate {} at rate {:.4}",
+                money_float(Some(value)),
+                town.rates.resident
             )
-        })
-        .unwrap_or_else(|| format!("FY{} estimate {NOT_IN_PACK}", town.rates.fy));
-    let rate = rate
-        .map(|value| format!("rate {value:.4}"))
-        .unwrap_or_else(|| format!("rate {NOT_IN_PACK}"));
+        }),
+        "nonresident" => town.nonresident_estimate.map(|value| {
+            format!(
+                "FY{fy} nonresident estimate {} at rate {:.4}",
+                money_float(Some(value)),
+                town.rates.nonresident
+            )
+        }),
+        other => {
+            let mut parts = Vec::new();
+            if let Some(value) = town.resident_estimate {
+                parts.push(format!(
+                    "resident {} at {:.4}",
+                    money_float(Some(value)),
+                    town.rates.resident
+                ));
+            }
+            if let Some(value) = town.nonresident_estimate {
+                parts.push(format!(
+                    "nonresident {} at {:.4}",
+                    money_float(Some(value)),
+                    town.rates.nonresident
+                ));
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                Some(format!("class {other}; FY{fy} {}", parts.join("; ")))
+            }
+        }
+    }
+    .unwrap_or_else(|| format!("FY{fy} estimate {NOT_IN_PACK}; rate {NOT_IN_PACK}"));
     let prior_tax = town
         .prior_tax
         .map(|value| format!("prior tax {}", money_float(Some(value))))
         .unwrap_or_else(|| format!("prior tax {NOT_IN_PACK}"));
-    format!("{estimate}; {rate}; {prior_tax}")
+    format!("{tax}; {prior_tax}")
 }
 
 fn deal_last_sale(data: &ReportData) -> String {
@@ -1076,8 +1093,8 @@ mod tests {
 
     fn flood() -> FloodReport {
         let point = GeoPoint {
-            lon: -72.77890276461058,
-            lat: 43.640012733356485,
+            lon: -72.78,
+            lat: 43.66,
         };
         parse_flood_body(
             &json!({

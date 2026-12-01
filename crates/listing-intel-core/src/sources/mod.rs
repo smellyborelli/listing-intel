@@ -205,7 +205,7 @@ mod tests {
         assert!(urls[1].starts_with(E911_LAYER));
         assert!(urls[2].starts_with(TRANSFER_LAYER));
         assert!(urls[3].starts_with(fema::NFHL_LAYER));
-        assert!(urls[3].contains("-72.77890276461058%2C43.640012733356485"));
+        assert!(urls[3].contains("-72.78%2C43.66"));
 
         assert_eq!(
             text_mock.urls.borrow().as_slice(),

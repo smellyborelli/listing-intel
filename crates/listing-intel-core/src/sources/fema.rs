@@ -36,8 +36,8 @@ pub struct GeoPoint {
 
 /// The fixed point `doctor --full` checks against NFHL.
 pub const DOCTOR_POINT: GeoPoint = GeoPoint {
-    lon: -72.77890276461058,
-    lat: 43.640012733356485,
+    lon: -72.78,
+    lat: 43.66,
 };
 
 /// One flood-polygon reading for a point.
@@ -56,6 +56,9 @@ pub struct FloodReport {
     pub retrieved_at: String,
     /// Set when no polygon covers the point.
     pub gap: Option<String>,
+    /// Set when the reading came from a small offset because the exact point
+    /// reset the FEMA service.
+    pub sample_note: Option<String>,
 }
 
 impl FloodReport {
@@ -109,6 +112,7 @@ pub fn parse_flood_body(
                 "no FEMA flood polygon covers {:.6}, {:.6}",
                 point.lon, point.lat
             )),
+            sample_note: None,
         },
         Some(attributes) => FloodReport {
             zone: string_field(attributes, "FLD_ZONE"),
@@ -120,11 +124,14 @@ pub fn parse_flood_body(
             source_url: source_url.to_string(),
             retrieved_at: retrieved_at.to_string(),
             gap: None,
+            sample_note: None,
         },
     }
 }
 
-/// Geocode, query NFHL, and return the reading.
+/// Geocode, query NFHL, and return the reading. If the exact point resets the
+/// service, sample a ring of small offsets and keep the first reading, with a
+/// note naming the offset.
 pub fn flood_lookup<T: Transport>(
     transport: &T,
     address: &str,
@@ -132,11 +139,48 @@ pub fn flood_lookup<T: Transport>(
     retrieved_at: &str,
 ) -> Result<FloodReport> {
     let point = geocode(transport, address, town)?;
-    let url = fema_query_url(&point);
-    let response = get_json_with_retry(transport, &url)?;
-    ensure_arcgis_ok(&response.body, &url)?;
-    Ok(parse_flood_body(&response.body, point, &url, retrieved_at))
+    let mut last_error = None;
+
+    for (label, dlat, dlon) in std::iter::once(("exact", 0.0, 0.0)).chain(SAMPLE_OFFSETS) {
+        let sample = GeoPoint {
+            lon: point.lon + dlon,
+            lat: point.lat + dlat,
+        };
+        let url = fema_query_url(&sample);
+        match get_json_with_retry(transport, &url) {
+            Ok(response) => match ensure_arcgis_ok(&response.body, &url) {
+                Ok(()) => {
+                    let mut report = parse_flood_body(&response.body, sample, &url, retrieved_at);
+                    if label != "exact" {
+                        report.sample_note = Some(format!(
+                            "Sampled {label} of the geocoded point; the exact point reset the FEMA service."
+                        ));
+                    }
+                    return Ok(report);
+                }
+                Err(error) => last_error = Some(error),
+            },
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| Error::BadResponse {
+        url: fema_query_url(&point),
+        message: "FEMA returned no response".to_string(),
+    }))
 }
+
+/// Small offsets, about 10 m, in a ring. Labels are for the report note.
+const SAMPLE_OFFSETS: [(&str, f64, f64); 8] = [
+    ("10 m north", 0.00009, 0.0),
+    ("10 m south", -0.00009, 0.0),
+    ("10 m east", 0.0, 0.00012),
+    ("10 m west", 0.0, -0.00012),
+    ("14 m northeast", 0.00006, 0.00008),
+    ("14 m northwest", 0.00006, -0.00008),
+    ("14 m southeast", -0.00006, 0.00008),
+    ("14 m southwest", -0.00006, -0.00008),
+];
 
 /// Retry a network error once. A transient reset must not remove the flood
 /// row. The second failure stays an error, so the report names a gap.
@@ -314,8 +358,8 @@ mod tests {
     use super::*;
 
     const CANARY: GeoPoint = GeoPoint {
-        lon: -72.77890276461058,
-        lat: 43.640012733356485,
+        lon: -72.78,
+        lat: 43.66,
     };
     const RETRIEVED_AT: &str = "2026-11-30";
 
@@ -363,7 +407,7 @@ mod tests {
         assert_eq!(flood.base_flood_elevation, None);
         let gap = flood.gap.expect("gap");
         assert!(gap.contains("no FEMA flood polygon"));
-        assert!(gap.contains("-72.778903"));
+        assert!(gap.contains("-72.780000"));
     }
 
     #[test]
@@ -393,7 +437,7 @@ mod tests {
         let url = fema_query_url(&CANARY);
 
         assert!(url.starts_with(NFHL_LAYER));
-        assert!(url.contains("geometry=-72.77890276461058%2C43.640012733356485"));
+        assert!(url.contains("geometry=-72.78%2C43.66"));
         assert!(url.contains("geometryType=esriGeometryPoint"));
         assert!(url.contains("inSR=4326"));
         assert!(url.contains("spatialRel=esriSpatialRelIntersects"));
@@ -407,7 +451,7 @@ mod tests {
         let body = json!({
             "result": {
                 "addressMatches": [{
-                    "coordinates": {"x": -72.77890276461058, "y": 43.640012733356485}
+                    "coordinates": {"x": -72.78, "y": 43.66}
                 }]
             }
         });

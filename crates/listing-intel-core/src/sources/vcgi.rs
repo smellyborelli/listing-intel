@@ -1378,7 +1378,7 @@ mod tests {
 
     #[test]
     fn the_envelope_is_about_150_metres_wide_at_the_latitude() {
-        let url = parcel_envelope_url(43.64, -72.77);
+        let url = parcel_envelope_url(43.66, -72.78);
 
         assert!(url.contains("geometryType=esriGeometryEnvelope"));
         assert!(url.contains("where=PROPTYPE%3D%27PARCEL%27"));
