@@ -132,7 +132,7 @@ fn section_records(out: &mut String, data: &ReportData) {
                             out,
                             "<li>{}: {} — {}</li>",
                             esc(category.label()),
-                            esc(&record.record),
+                            esc(&record.display),
                             esc(&record.instruction)
                         );
                     }

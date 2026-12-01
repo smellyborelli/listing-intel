@@ -147,11 +147,14 @@ build stack, and assemble the pack.
    bin/listing-intel report --address "<address>" --records-dir records/ --out reports/
    ```
 
-   - `--records-dir DIR` walks the folder and copies each regular file into
-     the matching category folder. A top-level category folder keeps its
-     relative subpath. A top-level file goes to `other/`. An unknown top-level
-     folder goes to `other/<folder>/`. A duplicate name gets `-2`, `-3`.
-     Symlinks and unreadable entries are named gaps.
+   - `--records-dir DIR` walks the folder and recognizes each file by name and
+     extension. A top-level category folder sets the category. A known filename
+     sets the canonical record. One file becomes
+     `records/<category>/<record>.<ext>`. Several files for one record keep
+     their original names in `records/<category>/<record>/`. An unrecognized
+     file in a category folder keeps its name. A top-level file goes to
+     `other/`. An unknown top-level folder goes to `other/<folder>/`. Symlinks
+     and unreadable entries are named gaps.
    - `--assessor-pdf FILE` copies to `records/assessor/assessor-card.pdf`.
    - `--permits-pdf FILE` copies to `records/permits/wwdocs-project.pdf`.
    - `--plans-dir DIR` copies every PDF in the folder to
@@ -195,23 +198,62 @@ records/assessor/assessor-card.pdf
 records/permits/wwdocs-project.pdf
 records/permits/plans/<file>
 records/deed/deed-index.pdf
-records/town/<file>
-records/site/<file>
-records/construction/<file>
-records/market/<file>
-records/other/<file>
+records/town/grand-list.pdf
+records/town/tax-rates.pdf
+records/town/tax-bill.pdf
+records/town/tax-warrant/<file>
+records/town/zoning.pdf
+records/town/certificate-of-occupancy.pdf
+records/town/road-class.pdf
+records/town/utilities.pdf
+records/site/survey.pdf
+records/site/site-plan.pdf
+records/construction/bids.pdf
+records/market/rentals.<ext>
+records/market/comps.<ext>
+records/other/<folder>/<file>
 ```
 
 - `assessor/` — the VGSI card.
 - `permits/` — the WWDocs project page, and `plans/` for approved plans.
 - `deed/` — the RECORDhub or town clerk deed index.
-- `town/` — clerk and zoning files: tax bill, warrant, zoning, certificate of occupancy, road class, utilities, well log.
-- `site/` — surveyor and town files: survey, site plan.
-- `construction/` — builder quotes, bids, and construction research.
+- `town/` — clerk and zoning files.
+- `site/` — surveyor and town files.
+- `construction/` — builder quotes and bids.
 - `market/` — agent rentals and comps.
 - `other/` — a saved record that has no category.
 
-Save town clerk files, tax warrants, permits, deeds, site plans, construction quotes, and rentals into the matching folder. Then rerun `report --records-dir <folder>` (or the four flags).
+The organizer reads the filename. Case, spaces, and underscores do not matter.
+A top-level folder in the saved tree wins the category when the folder is one
+of the names above.
+
+| The filename has | Category | Record |
+| --- | --- | --- |
+| `grandlist`, `grand-list`, `gl` | Town | `grand-list` |
+| `rate`, `taxrate`, `tax-rate` | Town | `tax-rates` |
+| `warrant`, `delinq`, `book<digits>pg`, `book<digits>page` | Town | `tax-warrant` |
+| `taxbill`, `tax-bill`, `bill` | Town | `tax-bill` |
+| `zoning` | Town | `zoning` |
+| `certificateofoccupancy`, `certificate-occupancy`, `co` | Town | `certificate-of-occupancy` |
+| `road` | Town | `road-class` |
+| `utility`, `utilities`, `water`, `sewer` | Town | `utilities` |
+| `survey`, `plat` | Site | `survey` |
+| `siteplan`, `site-plan`, `plotplan`, `plot-plan`, `topo`, `overlay` | Site | `site-plan` |
+| `deed`, `recordhub` | Deed | `deed-index` |
+| `ww-`, `permit`, `plan` | Permits | `plans` |
+| `assessor`, `propertycard`, `property-card`, `vgsi`, `card` | Assessor | `assessor-card` |
+| `bid`, `quote`, `contractor`, `buildcost`, `build-cost`, `builder` | Construction | `bids` |
+| `rent` | Market | `rentals` |
+| `comp`, `mls` | Market | `comps` |
+
+One recognized file becomes `records/<category>/<record>.<ext>`. Several files
+for one record keep their original names in `records/<category>/<record>/`.
+A recognized record fills its slot, so the missing row goes away. A tax warrant
+counts as present when its folder holds at least one file. Grand-list and
+tax-rate files add present rows, but they are never required.
+
+Save the files into any folder. Then rerun `report --records-dir <folder>` (or
+the four flags).
 
 ## Output
 

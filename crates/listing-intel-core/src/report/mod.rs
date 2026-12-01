@@ -6,15 +6,17 @@
 //! worksheet figures carry the worksheet date [`WORKSHEET_DATE`].
 
 pub mod html;
+pub mod links;
 pub mod markdown;
 pub mod records;
 
+pub use links::ParcelLinks;
 pub use records::{
     ASSESSOR_FILE, BIDS_FILE, CERTIFICATE_OF_OCCUPANCY_FILE, DEED_FILE, MANIFEST_FILE,
-    MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks, PreparedRecords, RECORDS_DIR,
-    ROAD_CLASS_FILE, RecordCategory, RecordContext, RecordRow, RecordSources, RecordStatus,
-    RecordsReport, SITE_PLAN_FILE, SURVEY_FILE, TAX_BILL_FILE, TAX_WARRANT_FILE, UTILITIES_FILE,
-    WELL_LOG_FILE, ZONING_FILE, prepare_records, supplied_canonical,
+    MissingRecord, PERMITS_FILE, PLANS_DIR, PreparedRecords, RECORDS_DIR, ROAD_CLASS_FILE,
+    RecordCategory, RecordContext, RecordRow, RecordSources, RecordStatus, RecordsReport,
+    SITE_PLAN_FILE, SURVEY_FILE, TAX_BILL_FILE, TAX_WARRANT_FILE, UTILITIES_FILE, WELL_LOG_FILE,
+    ZONING_FILE, prepare_records, supplied_canonical,
 };
 
 use std::collections::BTreeMap;
@@ -1257,14 +1259,16 @@ mod tests {
             missing: vec![
                 MissingRecord {
                     category: RecordCategory::Permits,
-                    record: "WWDocs project".to_string(),
+                    record: "wwdocs-project".to_string(),
+                    display: "WWDocs project".to_string(),
                     instruction:
                         "save as records/permits/wwdocs-project.pdf and pass --permits-pdf"
                             .to_string(),
                 },
                 MissingRecord {
                     category: RecordCategory::Town,
-                    record: "tax bill".to_string(),
+                    record: "tax-bill".to_string(),
+                    display: "Tax bill".to_string(),
                     instruction: "save as records/town/tax-bill.pdf".to_string(),
                 },
             ],
@@ -1867,7 +1871,7 @@ mod tests {
         assert!(text.contains(
             "- Permits: WWDocs project — save as records/permits/wwdocs-project.pdf and pass --permits-pdf"
         ));
-        assert!(text.contains("- Town: tax bill — save as records/town/tax-bill.pdf"));
+        assert!(text.contains("- Town: Tax bill — save as records/town/tax-bill.pdf"));
         assert!(text.contains("Folder: `records/`. Manifest: `records/manifest.csv`."));
     }
 

@@ -5,17 +5,16 @@
 //! documents; this module copies those files into the pack and writes the
 //! manifest.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::sources::ptt::format_span;
-use crate::town::{DEED_SEARCH_URL, VGSI_SEARCH_URL, WWDOCS_SEARCH_URL, town_config};
 
 use super::ReportGap;
+use super::links::ParcelLinks;
 
 /// Destination of the copied assessor card, relative to the pack directory.
 pub const ASSESSOR_FILE: &str = "records/assessor/assessor-card.pdf";
@@ -44,6 +43,10 @@ pub const SITE_PLAN_FILE: &str = "records/site/site-plan.pdf";
 pub const BIDS_FILE: &str = "records/construction/bids.pdf";
 /// The well log is indexed when saved but is not a required slot.
 pub const WELL_LOG_FILE: &str = "records/town/well-log.pdf";
+/// The optional town grand list. A saved file adds a present row.
+pub const GRAND_LIST_FILE: &str = "records/town/grand-list.pdf";
+/// The optional town tax rate schedule. A saved file adds a present row.
+pub const TAX_RATES_FILE: &str = "records/town/tax-rates.pdf";
 
 /// The record categories, in report and manifest order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -146,6 +149,251 @@ impl RecordStatus {
     }
 }
 
+/// One filename test in the classifier.
+#[derive(Debug, Clone, Copy)]
+enum NamePattern {
+    /// The normalized name contains this string.
+    Contains(&'static str),
+    /// The normalized name starts with this string.
+    StartsWith(&'static str),
+    /// One token of the normalized name equals this string.
+    Token(&'static str),
+    /// A book and page label, for example `book142_pg18`.
+    BookPage,
+}
+
+/// One row of the filename classifier.
+#[derive(Debug, Clone, Copy)]
+struct ClassRule {
+    category: RecordCategory,
+    /// The canonical record name, and the file stem when renamed.
+    record: &'static str,
+    /// The human label in the report table.
+    label: &'static str,
+    patterns: &'static [NamePattern],
+}
+
+/// Filename patterns. The first match wins. The match ignores case, spaces,
+/// and underscores.
+const CLASSIFY: &[ClassRule] = &[
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "grand-list",
+        label: "Grand list",
+        patterns: &[
+            NamePattern::Contains("grandlist"),
+            NamePattern::Contains("grand-list"),
+            NamePattern::Token("gl"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "tax-rates",
+        label: "Tax rates",
+        patterns: &[
+            NamePattern::Contains("taxrate"),
+            NamePattern::Contains("tax-rate"),
+            NamePattern::StartsWith("rate"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "tax-warrant",
+        label: "Tax warrant",
+        patterns: &[
+            NamePattern::Contains("warrant"),
+            NamePattern::Contains("delinq"),
+            NamePattern::BookPage,
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "tax-bill",
+        label: "Tax bill",
+        patterns: &[
+            NamePattern::Contains("taxbill"),
+            NamePattern::Contains("tax-bill"),
+            NamePattern::Token("bill"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "zoning",
+        label: "Zoning",
+        patterns: &[NamePattern::Contains("zoning")],
+    },
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "certificate-of-occupancy",
+        label: "Certificate of occupancy",
+        patterns: &[
+            NamePattern::Contains("certificateofoccupancy"),
+            NamePattern::Contains("certificate-occupancy"),
+            NamePattern::Token("co"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "road-class",
+        label: "Road class",
+        patterns: &[NamePattern::Contains("road")],
+    },
+    ClassRule {
+        category: RecordCategory::Town,
+        record: "utilities",
+        label: "Utilities",
+        patterns: &[
+            NamePattern::Contains("utility"),
+            NamePattern::Contains("utilities"),
+            NamePattern::Contains("water"),
+            NamePattern::Contains("sewer"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Site,
+        record: "survey",
+        label: "Survey",
+        patterns: &[
+            NamePattern::Contains("survey"),
+            NamePattern::Contains("plat"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Site,
+        record: "site-plan",
+        label: "Site plan",
+        patterns: &[
+            NamePattern::Contains("siteplan"),
+            NamePattern::Contains("site-plan"),
+            NamePattern::Contains("plotplan"),
+            NamePattern::Contains("plot-plan"),
+            NamePattern::Contains("topo"),
+            NamePattern::Contains("overlay"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Deed,
+        record: "deed-index",
+        label: "Deed index",
+        patterns: &[
+            NamePattern::Contains("deed"),
+            NamePattern::Contains("recordhub"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Permits,
+        record: "plans",
+        label: "Plans",
+        patterns: &[
+            NamePattern::Contains("ww-"),
+            NamePattern::Contains("ww_"),
+            NamePattern::Contains("permit"),
+            NamePattern::Token("plan"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Assessor,
+        record: "assessor-card",
+        label: "Assessor card",
+        patterns: &[
+            NamePattern::Contains("assessor"),
+            NamePattern::Contains("propertycard"),
+            NamePattern::Contains("property-card"),
+            NamePattern::Contains("vgsi"),
+            NamePattern::Token("card"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Construction,
+        record: "bids",
+        label: "Bids",
+        patterns: &[
+            NamePattern::Contains("bid"),
+            NamePattern::Contains("quote"),
+            NamePattern::Contains("contractor"),
+            NamePattern::Contains("buildcost"),
+            NamePattern::Contains("build-cost"),
+            NamePattern::Contains("builder"),
+        ],
+    },
+    ClassRule {
+        category: RecordCategory::Market,
+        record: "rentals",
+        label: "Rentals",
+        patterns: &[NamePattern::Contains("rent")],
+    },
+    ClassRule {
+        category: RecordCategory::Market,
+        record: "comps",
+        label: "Comps",
+        patterns: &[NamePattern::Contains("comp"), NamePattern::Contains("mls")],
+    },
+];
+
+/// Normalize a filename for the classifier. Remove the case, spaces, and
+/// underscores. Keep the hyphens and dots.
+fn normalize_name(name: &str) -> String {
+    name.chars()
+        .filter(|character| *character != ' ' && *character != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Match a filename to the first classifier row.
+fn classify_name(name: &str) -> Option<&'static ClassRule> {
+    let normalized = normalize_name(name);
+    CLASSIFY.iter().find(|rule| {
+        rule.patterns
+            .iter()
+            .any(|pattern| matches_pattern(&normalized, *pattern))
+    })
+}
+
+fn matches_pattern(normalized: &str, pattern: NamePattern) -> bool {
+    match pattern {
+        NamePattern::Contains(value) => normalized.contains(&normalize_name(value)),
+        NamePattern::StartsWith(value) => normalized.starts_with(&normalize_name(value)),
+        NamePattern::Token(value) => token_present(normalized, &normalize_name(value)),
+        NamePattern::BookPage => matches_book_page(normalized),
+    }
+}
+
+fn token_present(normalized: &str, token: &str) -> bool {
+    normalized
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
+
+/// `book142_pg18` and `book100_page2` name a warrant page.
+fn matches_book_page(normalized: &str) -> bool {
+    let Some(rest) = normalized.strip_prefix("book") else {
+        return false;
+    };
+    let digits = rest
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .count();
+    let after = &rest[digits..];
+    if digits > 0 && (after.contains("pg") || after.contains("page")) {
+        return true;
+    }
+    after.contains("page")
+}
+
+fn record_stem(name: &str) -> String {
+    Path::new(name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "record".to_string())
+}
+
+fn record_extension(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .map(|extension| extension.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// One manifest row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordRow {
@@ -166,8 +414,10 @@ pub struct RecordRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissingRecord {
     pub category: RecordCategory,
-    /// Display name, for example `tax bill`.
+    /// Canonical record name, for example `tax-bill`.
     pub record: String,
+    /// Human label, for example `Tax bill`.
+    pub display: String,
     /// Save instruction, for example `save as records/town/tax-bill.pdf`.
     pub instruction: String,
 }
@@ -234,9 +484,9 @@ impl RecordsReport {
 #[derive(Debug, Clone, Copy)]
 struct CanonicalSlot {
     category: RecordCategory,
-    /// Display name for the missing list.
-    record: &'static str,
-    /// Manifest name, and the file stem when saved.
+    /// Human label for the report table and the missing list.
+    display: &'static str,
+    /// Canonical record name, the manifest name, and the file stem when saved.
     stem: &'static str,
     /// Destination path, relative to the pack.
     file: &'static str,
@@ -249,7 +499,7 @@ struct CanonicalSlot {
 const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     CanonicalSlot {
         category: RecordCategory::Assessor,
-        record: "assessor card",
+        display: "Assessor card",
         stem: "assessor-card",
         file: ASSESSOR_FILE,
         source: "VGSI",
@@ -257,7 +507,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Permits,
-        record: "WWDocs project",
+        display: "WWDocs project",
         stem: "wwdocs-project",
         file: PERMITS_FILE,
         source: "WWDocs",
@@ -265,7 +515,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Permits,
-        record: "plans",
+        display: "Plans",
         stem: "plans",
         file: PLANS_DIR,
         source: "WWDocs",
@@ -273,7 +523,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Deed,
-        record: "deed index",
+        display: "Deed index",
         stem: "deed-index",
         file: DEED_FILE,
         source: "RECORDhub / town clerk",
@@ -281,7 +531,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Town,
-        record: "tax bill",
+        display: "Tax bill",
         stem: "tax-bill",
         file: TAX_BILL_FILE,
         source: "town clerk",
@@ -289,7 +539,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Town,
-        record: "tax warrant",
+        display: "Tax warrant",
         stem: "tax-warrant",
         file: TAX_WARRANT_FILE,
         source: "town clerk",
@@ -297,7 +547,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Town,
-        record: "zoning",
+        display: "Zoning",
         stem: "zoning",
         file: ZONING_FILE,
         source: "town zoning office",
@@ -305,7 +555,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Town,
-        record: "certificate of occupancy",
+        display: "Certificate of occupancy",
         stem: "certificate-of-occupancy",
         file: CERTIFICATE_OF_OCCUPANCY_FILE,
         source: "town zoning office",
@@ -313,7 +563,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Town,
-        record: "road class",
+        display: "Road class",
         stem: "road-class",
         file: ROAD_CLASS_FILE,
         source: "town highway map",
@@ -321,7 +571,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Town,
-        record: "utilities",
+        display: "Utilities",
         stem: "utilities",
         file: UTILITIES_FILE,
         source: "utility / town water-sewer",
@@ -329,7 +579,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Site,
-        record: "survey",
+        display: "Survey",
         stem: "survey",
         file: SURVEY_FILE,
         source: "licensed surveyor / town clerk",
@@ -337,7 +587,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Site,
-        record: "site plan",
+        display: "Site plan",
         stem: "site-plan",
         file: SITE_PLAN_FILE,
         source: "town planning / seller",
@@ -345,7 +595,7 @@ const CANONICAL_SLOTS: [CanonicalSlot; 13] = [
     },
     CanonicalSlot {
         category: RecordCategory::Construction,
-        record: "bids",
+        display: "Bids",
         stem: "bids",
         file: BIDS_FILE,
         source: "builder",
@@ -370,10 +620,17 @@ pub fn supplied_canonical(out_dir: &Path) -> BTreeSet<String> {
 
 fn canonical_present(out_dir: &Path, slot: &CanonicalSlot) -> bool {
     let path = out_dir.join(slot.file);
-    if slot.file == PLANS_DIR {
-        return dir_has_file(&path);
+    if path.is_file() {
+        return true;
     }
-    path.is_file()
+    // A canonical record with more than one document keeps its original names
+    // in a folder named for the record.
+    let folder = if slot.file == PLANS_DIR {
+        path
+    } else {
+        path.with_extension("")
+    };
+    dir_has_file(&folder)
 }
 
 fn dir_has_file(dir: &Path) -> bool {
@@ -386,54 +643,6 @@ fn dir_has_file(dir: &Path) -> bool {
             .and_then(|entry| entry.file_type().ok())
             .is_some_and(|kind| kind.is_file())
     })
-}
-
-/// The links that apply to one parcel. The VGSI and RECORDhub tenants are
-/// Killington only; the permit portal comes from the town config.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParcelLinks {
-    pub span: String,
-    pub book_page: Option<String>,
-    pub vgsi_url: Option<String>,
-    pub vgsi_form: Option<String>,
-    pub wwdocs_url: String,
-    pub wwdocs_search: String,
-    pub deed_url: Option<String>,
-    pub permit_portal_url: Option<String>,
-}
-
-impl ParcelLinks {
-    pub fn for_town(town: &str, span: &str, book_page: Option<&str>) -> Self {
-        let killington = town.trim().eq_ignore_ascii_case("KILLINGTON");
-        let formatted = format_span(span);
-        let vgsi_url = killington.then(|| VGSI_SEARCH_URL.to_string());
-        let vgsi_form = if killington {
-            vgsi_form(&formatted)
-        } else {
-            None
-        };
-        Self {
-            span: formatted.clone(),
-            book_page: book_page.map(str::to_string),
-            vgsi_url,
-            vgsi_form,
-            wwdocs_url: WWDOCS_SEARCH_URL.to_string(),
-            wwdocs_search: formatted,
-            deed_url: killington.then(|| DEED_SEARCH_URL.to_string()),
-            permit_portal_url: town_config(town).and_then(|config| config.permit_portal_url),
-        }
-    }
-}
-
-/// `999-999-10001` becomes the VGSI Mblu form `999/999 10001`.
-fn vgsi_form(span: &str) -> Option<String> {
-    let parts: Vec<&str> = span.split('-').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let lot = parts[2].trim_start_matches('0');
-    let lot = if lot.is_empty() { "0" } else { lot };
-    Some(format!("{}/{} {lot}", parts[0], parts[1]))
 }
 
 /// The files a person saved, as given on the command line.
@@ -564,7 +773,7 @@ impl RecordBuilder<'_> {
                 section: "Records".to_string(),
                 message: format!(
                     "Could not create the records folder for {}: {error}",
-                    slot.record
+                    slot.display
                 ),
             });
             return;
@@ -573,7 +782,7 @@ impl RecordBuilder<'_> {
             Ok(_) => self.rows.push(RecordRow {
                 category: slot.category,
                 record: slot.stem.to_string(),
-                display: slot.record.to_string(),
+                display: slot.display.to_string(),
                 file: slot.file.to_string(),
                 source: slot.source.to_string(),
                 url: url.to_string(),
@@ -584,7 +793,7 @@ impl RecordBuilder<'_> {
                 section: "Records".to_string(),
                 message: format!(
                     "Could not copy {} from {}: {error}",
-                    slot.record,
+                    slot.display,
                     file_label(path)
                 ),
             }),
@@ -595,7 +804,7 @@ impl RecordBuilder<'_> {
         self.rows.push(RecordRow {
             category: slot.category,
             record: slot.stem.to_string(),
-            display: slot.record.to_string(),
+            display: slot.display.to_string(),
             file: String::new(),
             source: slot.source.to_string(),
             url: url.to_string(),
@@ -604,7 +813,8 @@ impl RecordBuilder<'_> {
         });
         self.missing.push(MissingRecord {
             category: slot.category,
-            record: slot.record.to_string(),
+            record: slot.stem.to_string(),
+            display: slot.display.to_string(),
             instruction: slot.instruction.to_string(),
         });
     }
@@ -678,7 +888,8 @@ impl RecordBuilder<'_> {
             }
             let safe = sanitize_file_name(&name);
             let dest_rel = format!("{PLANS_DIR}/{safe}");
-            if self.copy_saved(&path, &dest_rel, RecordCategory::Permits) {
+            let record = record_stem(&name);
+            if self.copy_saved(&path, &dest_rel, RecordCategory::Permits, &record, "Plans") {
                 copied += 1;
             }
         }
@@ -691,127 +902,38 @@ impl RecordBuilder<'_> {
         copied
     }
 
-    /// Walk `dir` and copy every regular file into the matching category.
+    /// Walk `dir`, classify every regular file, and copy it into the matching
+    /// category.
     fn copy_records_dir(&mut self, dir: &Path) {
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Could not read the records folder: {error}"),
-                });
-                return;
-            }
-        };
+        let (inputs, gaps) = collect_records(dir);
+        self.gaps.extend(gaps);
 
-        let mut items = Vec::new();
-        for entry in entries {
-            match entry {
-                Ok(entry) => items.push(entry),
-                Err(error) => self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Could not read a records folder entry: {error}"),
-                }),
-            }
-        }
-        items.sort_by_key(|entry| entry.file_name());
-
-        for entry in items {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let kind = match entry.file_type() {
-                Ok(kind) => kind,
-                Err(error) => {
-                    self.gaps.push(ReportGap {
-                        section: "Records".to_string(),
-                        message: format!("Could not read {name} in the records folder: {error}"),
-                    });
-                    continue;
-                }
-            };
-            if kind.is_symlink() {
-                self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Skipped {name} in the records folder: symlink."),
-                });
-            } else if kind.is_dir() {
-                let (category, prefix) = match RecordCategory::from_folder(&name) {
-                    Some(category) => (category, format!("{RECORDS_DIR}/{}/", category.folder())),
-                    None => (
-                        RecordCategory::Other,
-                        format!("{RECORDS_DIR}/{}/{name}/", RecordCategory::Other.folder()),
-                    ),
-                };
-                self.copy_tree(&entry.path(), &prefix, category);
-            } else if kind.is_file() {
-                let dest_rel = format!("{RECORDS_DIR}/{}/{name}", RecordCategory::Other.folder());
-                self.copy_saved(&entry.path(), &dest_rel, RecordCategory::Other);
-            } else {
-                self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Skipped {name} in the records folder: not a regular file."),
-                });
-            }
-        }
-    }
-
-    fn copy_tree(&mut self, src: &Path, prefix: &str, category: RecordCategory) {
-        let entries = match fs::read_dir(src) {
-            Ok(entries) => entries,
-            Err(error) => {
-                self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Could not read a records subfolder: {error}"),
-                });
-                return;
-            }
-        };
-
-        let mut items = Vec::new();
-        for entry in entries {
-            match entry {
-                Ok(entry) => items.push(entry),
-                Err(error) => self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Could not read a records folder entry: {error}"),
-                }),
-            }
-        }
-        items.sort_by_key(|entry| entry.file_name());
-
-        for entry in items {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let kind = match entry.file_type() {
-                Ok(kind) => kind,
-                Err(error) => {
-                    self.gaps.push(ReportGap {
-                        section: "Records".to_string(),
-                        message: format!("Could not read {name} in the records folder: {error}"),
-                    });
-                    continue;
-                }
-            };
-            if kind.is_symlink() {
-                self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Skipped {name} in the records folder: symlink."),
-                });
-            } else if kind.is_dir() {
-                let child_prefix = format!("{prefix}{name}/");
-                self.copy_tree(&entry.path(), &child_prefix, category);
-            } else if kind.is_file() {
-                let dest_rel = format!("{prefix}{name}");
-                self.copy_saved(&entry.path(), &dest_rel, category);
-            } else {
-                self.gaps.push(ReportGap {
-                    section: "Records".to_string(),
-                    message: format!("Skipped {name} in the records folder: not a regular file."),
-                });
-            }
+        let mut planned = plan_records(&inputs);
+        planned.sort_by(|left, right| {
+            left.dest_rel
+                .cmp(&right.dest_rel)
+                .then_with(|| left.source.cmp(&right.source))
+        });
+        for plan in planned {
+            self.copy_saved(
+                &plan.source,
+                &plan.dest_rel,
+                plan.category,
+                &plan.record,
+                &plan.display,
+            );
         }
     }
 
     /// Copy one saved file. A duplicate is suffixed, never overwritten.
-    fn copy_saved(&mut self, source: &Path, dest_rel: &str, category: RecordCategory) -> bool {
+    fn copy_saved(
+        &mut self,
+        source: &Path,
+        dest_rel: &str,
+        category: RecordCategory,
+        record: &str,
+        display: &str,
+    ) -> bool {
         let dest_rel = self.unique_dest_rel(dest_rel);
         let dest = self.out_dir.join(&dest_rel);
         if let Some(parent) = dest.parent()
@@ -828,14 +950,10 @@ impl RecordBuilder<'_> {
         }
         match fs::copy(source, &dest) {
             Ok(_) => {
-                let stem = Path::new(&dest_rel)
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "record".to_string());
                 self.rows.push(RecordRow {
                     category,
-                    record: stem.clone(),
-                    display: stem,
+                    record: record.to_string(),
+                    display: display.to_string(),
                     file: dest_rel,
                     source: category.source_label().to_string(),
                     url: self.category_url(category).to_string(),
@@ -899,6 +1017,309 @@ impl RecordBuilder<'_> {
     }
 }
 
+/// One regular file found under `--records-dir`.
+#[derive(Debug, Clone)]
+struct SavedInput {
+    source: PathBuf,
+    original_name: String,
+    /// The path inside the top-level folder, with `/` separators.
+    relative: String,
+    /// The category from a known top-level folder.
+    folder_category: Option<RecordCategory>,
+    /// The name of an unknown top-level folder.
+    unknown_folder: Option<String>,
+}
+
+/// One file and the destination that the classifier chose for it.
+#[derive(Debug, Clone)]
+struct PlannedCopy {
+    source: PathBuf,
+    dest_rel: String,
+    category: RecordCategory,
+    record: String,
+    display: String,
+}
+
+fn collect_records(dir: &Path) -> (Vec<SavedInput>, Vec<ReportGap>) {
+    let mut inputs = Vec::new();
+    let mut gaps = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Could not read the records folder: {error}"),
+            });
+            return (inputs, gaps);
+        }
+    };
+
+    let mut items = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => items.push(entry),
+            Err(error) => gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Could not read a records folder entry: {error}"),
+            }),
+        }
+    }
+    items.sort_by_key(|entry| entry.file_name());
+
+    for entry in items {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) => {
+                gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Could not read {name} in the records folder: {error}"),
+                });
+                continue;
+            }
+        };
+        if kind.is_symlink() {
+            gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Skipped {name} in the records folder: symlink."),
+            });
+        } else if kind.is_dir() {
+            let (folder_category, unknown_folder) = match RecordCategory::from_folder(&name) {
+                Some(category) => (Some(category), None),
+                None => (None, Some(name.clone())),
+            };
+            collect_tree(
+                &entry.path(),
+                "",
+                folder_category,
+                unknown_folder.as_deref(),
+                &mut inputs,
+                &mut gaps,
+            );
+        } else if kind.is_file() {
+            inputs.push(SavedInput {
+                source: entry.path(),
+                original_name: name.clone(),
+                relative: name,
+                folder_category: None,
+                unknown_folder: None,
+            });
+        } else {
+            gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Skipped {name} in the records folder: not a regular file."),
+            });
+        }
+    }
+
+    (inputs, gaps)
+}
+
+fn collect_tree(
+    root: &Path,
+    relative: &str,
+    folder_category: Option<RecordCategory>,
+    unknown_folder: Option<&str>,
+    inputs: &mut Vec<SavedInput>,
+    gaps: &mut Vec<ReportGap>,
+) {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) => {
+            gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Could not read a records subfolder: {error}"),
+            });
+            return;
+        }
+    };
+
+    let mut items = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => items.push(entry),
+            Err(error) => gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Could not read a records folder entry: {error}"),
+            }),
+        }
+    }
+    items.sort_by_key(|entry| entry.file_name());
+
+    for entry in items {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let child_relative = if relative.is_empty() {
+            name.clone()
+        } else {
+            format!("{relative}/{name}")
+        };
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) => {
+                gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!("Could not read {name} in the records folder: {error}"),
+                });
+                continue;
+            }
+        };
+        if kind.is_symlink() {
+            gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Skipped {name} in the records folder: symlink."),
+            });
+        } else if kind.is_dir() {
+            collect_tree(
+                &entry.path(),
+                &child_relative,
+                folder_category,
+                unknown_folder,
+                inputs,
+                gaps,
+            );
+        } else if kind.is_file() {
+            inputs.push(SavedInput {
+                source: entry.path(),
+                original_name: name,
+                relative: child_relative,
+                folder_category,
+                unknown_folder: unknown_folder.map(str::to_string),
+            });
+        } else {
+            gaps.push(ReportGap {
+                section: "Records".to_string(),
+                message: format!("Skipped {name} in the records folder: not a regular file."),
+            });
+        }
+    }
+}
+
+fn plan_records(inputs: &[SavedInput]) -> Vec<PlannedCopy> {
+    struct ClassifiedInput<'a> {
+        input: &'a SavedInput,
+        rule: &'static ClassRule,
+        category: RecordCategory,
+    }
+
+    let mut planned = Vec::new();
+    let mut classified = Vec::new();
+
+    for input in inputs {
+        let rule = classify_name(&input.original_name);
+        match (input.folder_category, rule) {
+            (Some(category), Some(rule)) => classified.push(ClassifiedInput {
+                input,
+                rule,
+                category,
+            }),
+            (None, Some(rule)) => classified.push(ClassifiedInput {
+                input,
+                rule,
+                category: rule.category,
+            }),
+            (Some(category), None) => {
+                let stem = record_stem(&input.original_name);
+                planned.push(PlannedCopy {
+                    source: input.source.clone(),
+                    dest_rel: format!(
+                        "{RECORDS_DIR}/{}/{}",
+                        category.folder(),
+                        sanitize_file_name(&input.original_name)
+                    ),
+                    category,
+                    record: stem.clone(),
+                    display: stem,
+                });
+            }
+            (None, None) => {
+                let stem = record_stem(&input.original_name);
+                let dest_rel = match &input.unknown_folder {
+                    Some(folder) => format!(
+                        "{RECORDS_DIR}/{}/{}/{}",
+                        RecordCategory::Other.folder(),
+                        sanitize_file_name(folder),
+                        sanitize_relative(&input.relative)
+                    ),
+                    None => format!(
+                        "{RECORDS_DIR}/{}/{}",
+                        RecordCategory::Other.folder(),
+                        sanitize_file_name(&input.original_name)
+                    ),
+                };
+                planned.push(PlannedCopy {
+                    source: input.source.clone(),
+                    dest_rel,
+                    category: RecordCategory::Other,
+                    record: stem.clone(),
+                    display: stem,
+                });
+            }
+        }
+    }
+
+    let mut groups: BTreeMap<(RecordCategory, &'static str), Vec<usize>> = BTreeMap::new();
+    for (index, input) in classified.iter().enumerate() {
+        groups
+            .entry((input.category, input.rule.record))
+            .or_default()
+            .push(index);
+    }
+
+    let mut in_folder = vec![false; classified.len()];
+    for ((_, record), indexes) in &groups {
+        let extensions: BTreeSet<String> = indexes
+            .iter()
+            .map(|index| record_extension(&classified[*index].input.original_name))
+            .collect();
+        let collision = extensions.len() < indexes.len();
+        let document_set = *record == "plans" || (*record == "tax-warrant" && indexes.len() > 1);
+        let use_folder = document_set || collision;
+        for index in indexes {
+            in_folder[*index] = use_folder;
+        }
+    }
+
+    for (index, input) in classified.iter().enumerate() {
+        let canonical = input.rule.record;
+        if in_folder[index] {
+            planned.push(PlannedCopy {
+                source: input.input.source.clone(),
+                dest_rel: format!(
+                    "{RECORDS_DIR}/{}/{canonical}/{}",
+                    input.category.folder(),
+                    sanitize_file_name(&input.input.original_name)
+                ),
+                category: input.category,
+                record: record_stem(&input.input.original_name),
+                display: input.rule.label.to_string(),
+            });
+        } else {
+            let extension = record_extension(&input.input.original_name);
+            let file_name = if extension.is_empty() {
+                canonical.to_string()
+            } else {
+                format!("{canonical}.{extension}")
+            };
+            planned.push(PlannedCopy {
+                source: input.input.source.clone(),
+                dest_rel: format!("{RECORDS_DIR}/{}/{file_name}", input.category.folder()),
+                category: input.category,
+                record: canonical.to_string(),
+                display: input.rule.label.to_string(),
+            });
+        }
+    }
+
+    planned
+}
+
+fn sanitize_relative(path: &str) -> String {
+    path.split('/')
+        .map(sanitize_file_name)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn file_label(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -942,8 +1363,8 @@ mod tests {
         dir
     }
 
-    fn killington_links() -> ParcelLinks {
-        ParcelLinks::for_town("KILLINGTON", "999-999-10001", Some("100/1"))
+    fn example_links() -> ParcelLinks {
+        ParcelLinks::for_town("EXAMPLE", "999-999-10002", Some("100/1"))
     }
 
     fn context(links: ParcelLinks, permit_plan_documents: usize) -> RecordContext {
@@ -964,6 +1385,264 @@ mod tests {
             .collect()
     }
 
+    /// Put every named file under one saved folder, run the organizer, and
+    /// return the pack directory plus its report.
+    fn prepare_files(test: &str, files: &[&str]) -> (PathBuf, PathBuf, PreparedRecords) {
+        let dir = temp_dir(test);
+        let saved = dir.join("saved");
+        for file in files {
+            let path = saved.join(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, b"record").unwrap();
+        }
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+        )
+        .expect("prepare records");
+        (dir, out, prepared)
+    }
+
+    #[test]
+    fn grandlist_names_map_to_grand_list() {
+        let (dir, out, _) = prepare_files("map-grandlist", &["clerk/grandlist2026.pdf"]);
+
+        assert!(out.join("records/town/grand-list.pdf").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_spaced_grand_list_keeps_its_real_extension() {
+        let (dir, out, _) = prepare_files(
+            "map-grandlist-xlsx",
+            &["clerk/2026_Grand_List_-_as_billed.xls.xlsx"],
+        );
+
+        assert!(out.join("records/town/grand-list.xlsx").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn grand_list_files_with_two_extensions_keep_both_canonical_names() {
+        let (dir, out, _) = prepare_files(
+            "map-grandlist-both",
+            &[
+                "clerk/grandlist2026.pdf",
+                "clerk/2026_Grand_List_-_as_billed.xls.xlsx",
+            ],
+        );
+
+        assert!(out.join("records/town/grand-list.pdf").is_file());
+        assert!(out.join("records/town/grand-list.xlsx").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tax_rate_names_map_by_extension() {
+        let (dir, out, _) = prepare_files(
+            "map-tax-rates",
+            &["clerk/rate2024.pdf", "clerk/FY2027_tax_rates.html"],
+        );
+
+        assert!(out.join("records/town/tax-rates.pdf").is_file());
+        assert!(out.join("records/town/tax-rates.html").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn warrant_names_share_a_folder() {
+        let (dir, out, _) = prepare_files(
+            "map-warrants",
+            &["clerk/book142_pg18.jpg", "clerk/delinquent-warrant.pdf"],
+        );
+
+        assert!(
+            out.join("records/town/tax-warrant/book142_pg18.jpg")
+                .is_file()
+        );
+        assert!(
+            out.join("records/town/tax-warrant/delinquent-warrant.pdf")
+                .is_file()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tax_bill_name_maps_to_the_canonical_file() {
+        let (dir, out, _) = prepare_files("map-tax-bill", &["clerk/tax-bill-2026.pdf"]);
+
+        assert!(out.join("records/town/tax-bill.pdf").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_zoning_name_maps_to_the_canonical_file() {
+        let (dir, out, _) = prepare_files("map-zoning", &["clerk/zoningofficial.pdf"]);
+
+        assert!(out.join("records/town/zoning.pdf").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_co_token_maps_to_the_certificate_of_occupancy() {
+        let (dir, out, _) = prepare_files("map-co", &["clerk/CO-2020.pdf"]);
+
+        assert!(
+            out.join("records/town/certificate-of-occupancy.pdf")
+                .is_file()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_survey_name_maps_to_the_site_folder() {
+        let (dir, out, _) = prepare_files("map-survey", &["clerk/survey_2021.pdf"]);
+
+        assert!(out.join("records/site/survey.pdf").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_site_plan_name_maps_to_the_site_folder() {
+        let (dir, out, _) = prepare_files("map-site-plan", &["clerk/site-plan.pdf"]);
+
+        assert!(out.join("records/site/site-plan.pdf").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_ww_plan_keeps_its_name_in_the_plans_folder() {
+        let (dir, out, _) = prepare_files("map-plans", &["clerk/WW-3-3344_PLAN.pdf"]);
+
+        assert!(
+            out.join("records/permits/plans/WW-3-3344_PLAN.pdf")
+                .is_file()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bids_map_to_the_construction_folder() {
+        let (dir, out, _) = prepare_files("map-bids", &["clerk/bids-2025.pdf"]);
+
+        assert!(out.join("records/construction/bids.pdf").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rentals_map_to_the_market_folder() {
+        let (dir, out, _) = prepare_files("map-rentals", &["clerk/rentals.csv"]);
+
+        assert!(out.join("records/market/rentals.csv").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_mystery_file_in_an_unknown_folder_lands_in_other() {
+        let (dir, out, _) = prepare_files("map-mystery", &["clerk/mystery.pdf"]);
+
+        assert!(out.join("records/other/clerk/mystery.pdf").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_recognized_file_removes_its_missing_row() {
+        let (dir, _, prepared) = prepare_files("maps-missing", &["clerk/tax-bill-2026.pdf"]);
+
+        assert!(
+            !prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "tax-bill")
+        );
+        assert!(
+            prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "tax-warrant")
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tax_warrant_folder_counts_as_present() {
+        let (dir, _, prepared) = prepare_files(
+            "maps-warrant-present",
+            &["clerk/book142_pg18.jpg", "clerk/delinquent-warrant.pdf"],
+        );
+
+        assert!(
+            !prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "tax-warrant")
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_grand_list_adds_a_present_row() {
+        let (dir, _, prepared) = prepare_files("maps-grand-list-row", &["clerk/grandlist2026.pdf"]);
+
+        assert!(prepared.report.rows.iter().any(|row| {
+            row.record == "grand-list"
+                && row.display == "Grand list"
+                && row.file == "records/town/grand-list.pdf"
+                && row.status == RecordStatus::Present
+        }));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_table_rows_use_the_mapped_labels() {
+        let (dir, _, prepared) = prepare_files("maps-labels", &["clerk/zoningofficial.pdf"]);
+
+        assert!(prepared.report.rows.iter().any(|row| {
+            row.record == "zoning"
+                && row.display == "Zoning"
+                && row.file == "records/town/zoning.pdf"
+        }));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_known_folder_wins_over_the_filename_category() {
+        let (dir, out, _) = prepare_files("maps-folder-wins", &["town/survey_2021.pdf"]);
+
+        assert!(out.join("records/town/survey.pdf").is_file());
+        assert!(!out.join("records/site/survey.pdf").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_files_with_one_extension_use_a_canonical_folder() {
+        let (dir, out, _) = prepare_files(
+            "maps-collision",
+            &["clerk/tax-bill-2025.pdf", "clerk/tax-bill-2026.pdf"],
+        );
+
+        assert!(
+            out.join("records/town/tax-bill/tax-bill-2025.pdf")
+                .is_file()
+        );
+        assert!(
+            out.join("records/town/tax-bill/tax-bill-2026.pdf")
+                .is_file()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn each_category_copies_to_its_folder() {
         let dir = temp_dir("categories");
@@ -981,7 +1660,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1013,7 +1692,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1037,7 +1716,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1048,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_subpath_is_kept() {
+    fn a_nested_recognized_file_maps_to_its_canonical_name() {
         let dir = temp_dir("nested");
         let saved = dir.join("saved");
         let folder = saved.join("Town").join("2025");
@@ -1062,11 +1741,11 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
-        assert!(out.join("records/town/2025/bill.pdf").is_file());
+        assert!(out.join("records/town/tax-bill.pdf").is_file());
 
         let _ = fs::remove_dir_all(dir);
     }
@@ -1087,7 +1766,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1127,7 +1806,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1156,7 +1835,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1175,7 +1854,7 @@ mod tests {
         let prepared = prepare_records(
             &out,
             &RecordSources::default(),
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1189,13 +1868,19 @@ mod tests {
         assert!(categories.contains(&RecordCategory::Site));
         assert!(categories.contains(&RecordCategory::Construction));
         assert!(prepared.report.missing.iter().any(|record| {
-            record.record == "tax bill" && record.instruction == "save as records/town/tax-bill.pdf"
+            record.record == "tax-bill"
+                && record.display == "Tax bill"
+                && record.instruction == "save as records/town/tax-bill.pdf"
         }));
         assert!(prepared.report.missing.iter().any(|record| {
-            record.record == "survey" && record.instruction == "save as records/site/survey.pdf"
+            record.record == "survey"
+                && record.display == "Survey"
+                && record.instruction == "save as records/site/survey.pdf"
         }));
         assert!(prepared.report.missing.iter().any(|record| {
-            record.record == "bids" && record.instruction == "save as records/construction/bids.pdf"
+            record.record == "bids"
+                && record.display == "Bids"
+                && record.instruction == "save as records/construction/bids.pdf"
         }));
 
         let _ = fs::remove_dir_all(dir);
@@ -1216,7 +1901,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1225,14 +1910,14 @@ mod tests {
                 .report
                 .missing
                 .iter()
-                .any(|record| record.record == "tax bill")
+                .any(|record| record.record == "tax-bill")
         );
         assert!(
             prepared
                 .report
                 .missing
                 .iter()
-                .any(|record| record.record == "tax warrant")
+                .any(|record| record.record == "tax-warrant")
         );
 
         let _ = fs::remove_dir_all(dir);
@@ -1253,7 +1938,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1263,7 +1948,7 @@ mod tests {
                 .report
                 .missing
                 .iter()
-                .any(|record| record.record == "well log")
+                .any(|record| record.record == "well-log")
         );
 
         let _ = fs::remove_dir_all(dir);
@@ -1276,7 +1961,7 @@ mod tests {
         let prepared = prepare_records(
             &out,
             &RecordSources::default(),
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
         assert!(
@@ -1291,7 +1976,7 @@ mod tests {
         let prepared = prepare_records(
             &out,
             &RecordSources::default(),
-            &context(killington_links(), 2),
+            &context(example_links(), 2),
         )
         .expect("prepare records");
         assert!(prepared.report.missing.iter().any(|record| {
@@ -1327,7 +2012,7 @@ mod tests {
                 deed_pdf: Some(deed),
                 records_dir: None,
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1373,7 +2058,7 @@ mod tests {
                 records_dir: Some(saved),
                 ..RecordSources::default()
             },
-            &context(killington_links(), 0),
+            &context(example_links(), 0),
         )
         .expect("prepare records");
 
@@ -1395,35 +2080,6 @@ mod tests {
         assert_eq!(sanitize_file_name("a\\b.pdf"), "a_b.pdf");
         assert_eq!(sanitize_file_name("plan.pdf"), "plan.pdf");
         assert_eq!(sanitize_file_name(""), "plan.pdf");
-    }
-
-    #[test]
-    fn killington_links_carry_vgsi_deed_and_the_portal() {
-        let links = killington_links();
-
-        assert_eq!(links.span, "999-999-10001");
-        assert_eq!(links.vgsi_form.as_deref(), Some("999/999 10001"));
-        assert_eq!(links.vgsi_url.as_deref(), Some(VGSI_SEARCH_URL));
-        assert_eq!(links.wwdocs_url, WWDOCS_SEARCH_URL);
-        assert_eq!(links.wwdocs_search, "999-999-10001");
-        assert_eq!(links.deed_url.as_deref(), Some(DEED_SEARCH_URL));
-        assert_eq!(links.book_page.as_deref(), Some("100/1"));
-        assert_eq!(
-            links.permit_portal_url.as_deref(),
-            Some("https://us.cloudpermit.com/killington-vt/")
-        );
-    }
-
-    #[test]
-    fn another_town_has_no_vgsi_deed_tenant_or_portal() {
-        let links = ParcelLinks::for_town("EXAMPLE", "999-999-10002", None);
-
-        assert!(links.vgsi_url.is_none());
-        assert!(links.vgsi_form.is_none());
-        assert!(links.deed_url.is_none());
-        assert!(links.permit_portal_url.is_none());
-        assert_eq!(links.wwdocs_search, "999-999-10002");
-        assert_eq!(links.wwdocs_url, WWDOCS_SEARCH_URL);
     }
 
     #[test]

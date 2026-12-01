@@ -96,7 +96,7 @@ fn section_records(out: &mut String, data: &ReportData) {
                             out,
                             "- {}: {} — {}",
                             category.label(),
-                            record.record,
+                            record.display,
                             record.instruction
                         );
                     }
