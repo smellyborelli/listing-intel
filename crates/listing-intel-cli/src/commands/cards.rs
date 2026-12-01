@@ -53,8 +53,19 @@ pub fn run(args: CardsArgs) -> Result<()> {
     }
 
     let client = VcgiClient::online(HttpTransport::new()?);
-    let report = client.parcel(&address, args.town.as_deref())?;
-    let cards = build_cards(&report.parcel, &report.transfers);
+    let cards = match client.parcel(&address, args.town.as_deref()) {
+        Ok(report) => build_cards(&report.parcel, &report.transfers),
+        Err(
+            error @ (Error::NoParcel { .. }
+            | Error::NoParcelNoCoordinates { .. }
+            | Error::NoParcelAmbiguous { .. }
+            | Error::NoFixture(_)),
+        ) => {
+            eprintln!("warning: {error}");
+            town_only_cards(&address, args.town.as_deref())
+        }
+        Err(error) => return Err(error),
+    };
 
     if args.json {
         println!(
@@ -72,6 +83,7 @@ fn build_cards(parcel: &Parcel, transfers: &[Transfer]) -> ParcelCards {
     let span = format_span(&parcel.span);
     let killington = parcel.town.eq_ignore_ascii_case("KILLINGTON");
     let deed_book_page = latest_deed(transfers);
+    let permit_portal_url = town_config(&parcel.town).and_then(|config| config.permit_portal_url);
     let mut notes = Vec::new();
 
     let (vgsi_url, vgsi_search, deed_url, zoning_email, zoning_phone) = if killington {
@@ -83,17 +95,13 @@ fn build_cards(parcel: &Parcel, transfers: &[Transfer]) -> ParcelCards {
             Some(ZONING_PHONE.to_string()),
         )
     } else {
-        notes.push(format!(
-            "No VGSI card is configured for {}. The town lister handles the assessment card.",
-            parcel.town
-        ));
-        notes.push(format!(
-            "No RECORDhub tenant is configured for {}. The town clerk handles the land records.",
-            parcel.town
-        ));
-        notes.push("The town office handles zoning questions.".to_string());
+        push_town_actions(&mut notes, &parcel.town);
         (None, None, None, None, None)
     };
+
+    if permit_portal_url.is_none() {
+        push_permit_action(&mut notes, &parcel.town);
+    }
 
     ParcelCards {
         address: parcel.address.clone(),
@@ -106,11 +114,96 @@ fn build_cards(parcel: &Parcel, transfers: &[Transfer]) -> ParcelCards {
         wwdocs_search: span,
         deed_url,
         deed_book_page,
-        permit_portal_url: town_config(&parcel.town).and_then(|config| config.permit_portal_url),
+        permit_portal_url,
         zoning_email,
         zoning_phone,
         notes,
     }
+}
+
+/// A town-only card for an address that resolved to no parcel. The town
+/// actions do not depend on the SPAN, so the person still gets a starting
+/// point on the official site.
+fn town_only_cards(address: &str, town: Option<&str>) -> ParcelCards {
+    let town = unresolved_town(address, town);
+    let permit_portal_url = town_config(&town).and_then(|config| config.permit_portal_url);
+    let mut notes = Vec::new();
+    push_town_actions(&mut notes, &town);
+    if permit_portal_url.is_none() {
+        push_permit_action(&mut notes, &town);
+    }
+
+    ParcelCards {
+        address: address.to_string(),
+        span: "not reported".to_string(),
+        town,
+        owner: None,
+        vgsi_url: None,
+        vgsi_search: None,
+        wwdocs_url: WWDOCS_SEARCH_URL.to_string(),
+        wwdocs_search: "not reported".to_string(),
+        deed_url: None,
+        deed_book_page: None,
+        permit_portal_url,
+        zoning_email: None,
+        zoning_phone: None,
+        notes,
+    }
+}
+
+fn push_town_actions(notes: &mut Vec<String>, town: &str) {
+    notes.push(format!(
+        "No VGSI card is configured for {town}. The town lister handles the assessment card."
+    ));
+    notes.push(format!(
+        "Town lister: search the official {town} website for the property card."
+    ));
+    notes.push(
+        "Save it as assessor-card.pdf, or save the page and pass --assessor-paste FILE."
+            .to_string(),
+    );
+    notes.push(format!(
+        "No RECORDhub tenant is configured for {town}. The town clerk handles the land records."
+    ));
+    notes.push(format!(
+        "Town clerk: search the official {town} website for the land records."
+    ));
+    notes.push(
+        "Save the index as deed-index.pdf, or copy the rows to a TSV and pass --deed-paste FILE."
+            .to_string(),
+    );
+    notes.push("The town office handles zoning questions.".to_string());
+}
+
+fn push_permit_action(notes: &mut Vec<String>, town: &str) {
+    notes.push(format!(
+        "Town planning/ZBA: search the official {town} website for filed plans and permits."
+    ));
+    notes.push("Save plan PDFs into plans/; save a permit page as wwdocs-project.pdf.".to_string());
+}
+
+/// The town name for an unresolved address: `--town` wins, then the first
+/// comma segment without the state or ZIP.
+fn unresolved_town(address: &str, town: Option<&str>) -> String {
+    if let Some(town) = town.map(str::trim).filter(|town| !town.is_empty()) {
+        return town.to_string();
+    }
+    address
+        .split(',')
+        .nth(1)
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            segment
+                .split_whitespace()
+                .filter(|word| !word.eq_ignore_ascii_case("VT"))
+                .filter(|word| !word.eq_ignore_ascii_case("VERMONT"))
+                .filter(|word| !word.chars().all(|character| character.is_ascii_digit()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|town| !town.is_empty())
+        .unwrap_or_else(|| "the town".to_string())
 }
 
 /// `999-999-10001` becomes the VGSI Mblu form `999/999 10001`.
@@ -163,6 +256,14 @@ fn human_report(cards: &ParcelCards) -> String {
             .as_deref()
             .unwrap_or("not configured")
     );
+    if cards.permit_portal_url.is_none() {
+        let _ = writeln!(
+            out,
+            "Town planning/ZBA: search the official {} website for filed plans and permits.",
+            cards.town
+        );
+        out.push_str("Save plan PDFs into plans/; save a permit page as wwdocs-project.pdf.\n");
+    }
     out.push('\n');
 
     out.push_str("Assessor card (VGSI):\n");
@@ -178,6 +279,14 @@ fn human_report(cards: &ParcelCards) -> String {
                 "  No VGSI card is configured for {}. The town lister handles the assessment card.",
                 cards.town
             );
+            let _ = writeln!(
+                out,
+                "  Town lister: search the official {} website for the property card.",
+                cards.town
+            );
+            out.push_str(
+                "  Save it as assessor-card.pdf, or save the page and pass --assessor-paste FILE.\n",
+            );
         }
     }
     out.push('\n');
@@ -185,6 +294,9 @@ fn human_report(cards: &ParcelCards) -> String {
     out.push_str("Wastewater permits (VTDEC WWDocs):\n");
     let _ = writeln!(out, "  URL: {}", cards.wwdocs_url);
     let _ = writeln!(out, "  Search: SPAN Number = {}", cards.wwdocs_search);
+    out.push_str(
+        "Open the URL in the browser, search the SPAN, and save the results or project page.\n",
+    );
     out.push_str("  Save the results page and rerun report with --permits-paste FILE.\n");
     out.push('\n');
 
@@ -208,6 +320,14 @@ fn human_report(cards: &ParcelCards) -> String {
                 "  No RECORDhub tenant is configured for {}. The town clerk handles the land records.",
                 cards.town
             );
+            let _ = writeln!(
+                out,
+                "  Town clerk: search the official {} website for the land records.",
+                cards.town
+            );
+            out.push_str(
+                "  Save the index as deed-index.pdf, or copy the rows to a TSV and pass --deed-paste FILE.\n",
+            );
         }
     }
     out.push('\n');
@@ -217,6 +337,7 @@ fn human_report(cards: &ParcelCards) -> String {
     out.push_str("Save the WWDocs project page as wwdocs-project.pdf; plan PDFs into plans/\n");
     out.push_str("Print the RECORDhub index as deed-index.pdf\n");
     out.push_str("Then rerun report with --assessor-pdf --permits-pdf --plans-dir --deed-pdf\n");
+    out.push_str("Bulk rerun: save the files under records/ and pass --records-dir records/\n");
     out.push('\n');
 
     out.push_str("Zoning:\n");
@@ -311,6 +432,51 @@ mod tests {
     }
 
     #[test]
+    fn a_town_without_vgsi_or_recordhub_prints_the_lister_and_clerk_actions() {
+        let cards = build_cards(&parcel("HARTFORD"), &[]);
+        let text = human_report(&cards);
+
+        assert!(
+            text.contains(
+                "Town lister: search the official HARTFORD website for the property card."
+            )
+        );
+        assert!(text.contains(
+            "Save it as assessor-card.pdf, or save the page and pass --assessor-paste FILE."
+        ));
+        assert!(
+            text.contains("Town clerk: search the official HARTFORD website for the land records.")
+        );
+        assert!(text.contains(
+            "Save the index as deed-index.pdf, or copy the rows to a TSV and pass --deed-paste FILE."
+        ));
+        assert!(text.contains(
+            "Town planning/ZBA: search the official HARTFORD website for filed plans and permits."
+        ));
+        assert!(text.contains(
+            "Open the URL in the browser, search the SPAN, and save the results or project page."
+        ));
+    }
+
+    #[test]
+    fn an_unresolved_address_still_prints_the_town_actions() {
+        let cards = town_only_cards("1 Test Road, Hartford, VT 05001", None);
+        let text = human_report(&cards);
+
+        assert_eq!(cards.town, "Hartford");
+        assert_eq!(cards.span, "not reported");
+        assert!(
+            text.contains(
+                "Town lister: search the official Hartford website for the property card."
+            )
+        );
+        assert!(
+            text.contains("Town clerk: search the official Hartford website for the land records.")
+        );
+        assert!(text.contains("Save plan PDFs into plans/"));
+    }
+
+    #[test]
     fn the_vgsi_form_strips_leading_zeros_from_the_lot() {
         assert_eq!(vgsi_form("999-999-00011").as_deref(), Some("999/999 11"));
         assert_eq!(vgsi_form("999-999-10001").as_deref(), Some("999/999 10001"));
@@ -336,6 +502,7 @@ mod tests {
         assert!(text.contains(
             "Then rerun report with --assessor-pdf --permits-pdf --plans-dir --deed-pdf"
         ));
+        assert!(text.contains("--records-dir records/"));
     }
 
     #[test]

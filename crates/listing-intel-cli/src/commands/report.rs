@@ -574,6 +574,9 @@ pub fn run(args: ReportArgs) -> Result<()> {
         println!("Wrote {}", paths.sources.display());
     }
 
+    let pack = std::fs::canonicalize(&out).unwrap_or_else(|_| out.clone());
+    println!("Pack: {}", pack.display());
+
     Ok(())
 }
 

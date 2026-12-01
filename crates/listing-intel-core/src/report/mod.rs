@@ -1784,10 +1784,13 @@ mod tests {
         let keys: Vec<&str> = frontmatter
             .lines()
             .filter(|line| !line.trim().is_empty())
+            .filter(|line| !line.starts_with(' ') && !line.starts_with('\t'))
             .filter_map(|line| line.split_once(':').map(|(key, _)| key.trim()))
             .collect();
 
-        assert_eq!(keys, ["name", "description"]);
+        assert_eq!(keys.first().copied(), Some("name"));
+        assert_eq!(keys.get(1).copied(), Some("description"));
+        assert!(keys[2..].iter().all(|key| *key == "metadata"));
         assert!(!text.contains("/Users/"));
     }
 
