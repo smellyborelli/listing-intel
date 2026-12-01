@@ -30,7 +30,9 @@ pub fn helper_path() -> Option<PathBuf> {
             return Some(candidate);
         }
     }
-    None
+
+    let local = std::env::current_dir().ok()?.join("bin").join(HELPER_NAME);
+    local.is_file().then_some(local)
 }
 
 /// Run the helper on one file. The helper writes the text to `output`.

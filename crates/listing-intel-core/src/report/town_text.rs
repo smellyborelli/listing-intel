@@ -120,8 +120,14 @@ fn slash_path(path: &Path) -> String {
 }
 
 /// The owner words and address words that can select a document line.
-fn match_tokens(owner: Option<&str>, address: Option<&str>) -> Vec<String> {
-    let mut tokens = Vec::new();
+#[derive(Debug, Default)]
+struct MatchTokens {
+    owner: Vec<String>,
+    address: Vec<String>,
+}
+
+fn match_tokens(owner: Option<&str>, address: Option<&str>) -> MatchTokens {
+    let mut tokens = MatchTokens::default();
     if let Some(owner) = owner {
         for word in words(owner) {
             if word.chars().count() > 3
@@ -129,7 +135,7 @@ fn match_tokens(owner: Option<&str>, address: Option<&str>) -> Vec<String> {
                     .iter()
                     .any(|stop| stop.eq_ignore_ascii_case(word))
             {
-                push_token(&mut tokens, word);
+                push_token(&mut tokens.owner, word);
             }
         }
     }
@@ -138,10 +144,10 @@ fn match_tokens(owner: Option<&str>, address: Option<&str>) -> Vec<String> {
         let mut house_number_seen = false;
         for word in words(street) {
             if !house_number_seen && word.chars().all(|character| character.is_ascii_digit()) {
-                push_token(&mut tokens, word);
+                push_token(&mut tokens.address, word);
                 house_number_seen = true;
             } else if word.chars().count() > 3 {
-                push_token(&mut tokens, word);
+                push_token(&mut tokens.address, word);
             }
         }
     }
@@ -198,10 +204,13 @@ fn kind_for_stem(stem: &str) -> DocumentKind {
     }
 }
 
-fn excerpt_for(kind: DocumentKind, lines: &[&str], tokens: &[String]) -> (String, bool) {
+fn excerpt_for(kind: DocumentKind, lines: &[&str], tokens: &MatchTokens) -> (String, bool) {
+    let owner = matching_lines(lines, &tokens.owner);
+    let address = matching_lines(lines, &tokens.address);
+    let matches = if owner.is_empty() { address } else { owner };
+
     match kind {
         DocumentKind::GrandList => {
-            let matches = matching_lines(lines, tokens);
             if matches.is_empty() {
                 (first_lines(lines, 20), false)
             } else {
@@ -210,15 +219,16 @@ fn excerpt_for(kind: DocumentKind, lines: &[&str], tokens: &[String]) -> (String
             }
         }
         DocumentKind::TaxRates => (first_lines(lines, 24), true),
-        DocumentKind::TaxWarrant => warrant_excerpt(lines, tokens),
+        DocumentKind::TaxWarrant => warrant_excerpt(lines, &matches),
         DocumentKind::Other => (first_lines(lines, 12), false),
     }
 }
 
-/// A warrant line is a parcel match only when an owner or address word is on
-/// it. A dollar amount is context: it fills the fallback when no token matched.
-fn warrant_excerpt(lines: &[&str], tokens: &[String]) -> (String, bool) {
-    if matching_lines(lines, tokens).is_empty() {
+/// A warrant page is matched only when an owner or address word is on it. A
+/// dollar amount is context: it fills the fallback when no token matched, and
+/// it rides along in the window when a token did match.
+fn warrant_excerpt(lines: &[&str], matches: &[usize]) -> (String, bool) {
+    if matches.is_empty() {
         let dollars: Vec<usize> = lines
             .iter()
             .enumerate()
@@ -228,13 +238,7 @@ fn warrant_excerpt(lines: &[&str], tokens: &[String]) -> (String, bool) {
         return (selected_lines(lines, &dollars, 12), false);
     }
 
-    let matches: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| contains_token(line, tokens) || has_dollar_amount(line))
-        .map(|(index, _)| index)
-        .collect();
-    let windows = merge_windows(&matches, 2, 2, usize::MAX, lines.len());
+    let windows = merge_windows(matches, 2, 2, usize::MAX, lines.len());
     (lines_from_windows(lines, &windows, 24), true)
 }
 
@@ -249,7 +253,13 @@ fn matching_lines(lines: &[&str], tokens: &[String]) -> Vec<usize> {
 
 fn contains_token(line: &str, tokens: &[String]) -> bool {
     let lower = line.to_lowercase();
-    tokens.iter().any(|token| lower.contains(token.as_str()))
+    tokens.iter().any(|token| {
+        if token.chars().all(|character| character.is_ascii_digit()) {
+            words(&lower).any(|word| word == token)
+        } else {
+            lower.contains(token)
+        }
+    })
 }
 
 /// True when a line has `$` followed by at least one digit, with commas allowed.
@@ -399,6 +409,34 @@ ROW 05
 
         assert!(matched);
         assert!(excerpt.contains("40 TEST ROAD 250000"));
+    }
+
+    #[test]
+    fn an_owner_match_beats_the_house_number_inside_an_amount() {
+        let mut rows: Vec<String> = (1..=20)
+            .map(|index| format!("ROW {index:02} TOTAL 1048,700"))
+            .collect();
+        rows.push("CINELLI FRANCESCA 40 BIGELOW LN 250000".to_string());
+        rows.extend((1..=5).map(|index| format!("TAIL {index:02} 1048,700")));
+        let text = rows.join("\n");
+
+        let (excerpt, matched) = excerpt(
+            DocumentKind::GrandList,
+            &text,
+            Some("CINELLI FRANCESCA"),
+            Some("40 BIGELOW LN"),
+        );
+
+        assert!(matched);
+        assert!(excerpt.contains("CINELLI FRANCESCA"));
+    }
+
+    #[test]
+    fn the_house_number_matches_only_as_a_word() {
+        let lines = ["TOTAL 1048,700", "40 BIGELOW LN"];
+        let tokens = match_tokens(None, Some("40 BIGELOW LN"));
+
+        assert_eq!(matching_lines(&lines, &tokens.address), vec![1]);
     }
 
     #[test]

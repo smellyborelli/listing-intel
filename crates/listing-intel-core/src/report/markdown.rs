@@ -336,8 +336,32 @@ fn section_town_text(out: &mut String, data: &ReportData) {
     if data.town_text.is_empty() {
         return;
     }
+    let total = data.town_text.len();
+    let matched_warrants = data
+        .town_text
+        .iter()
+        .filter(|document| document.label.starts_with("Tax warrant") && document.matched)
+        .count();
+    let mut documents: Vec<&crate::report::TownText> = data.town_text.iter().collect();
+    documents.sort_by_key(|document| town_text_priority(&document.label));
+    let documents: Vec<&crate::report::TownText> = documents
+        .into_iter()
+        .filter(|document| !document.label.starts_with("Tax warrant") || document.matched)
+        .collect();
+    if documents.is_empty() {
+        return;
+    }
+
     out.push_str("## Town documents (text)\n\n");
-    for document in &data.town_text {
+    if matched_warrants > 0 {
+        let _ = writeln!(
+            out,
+            "Source: `records/town/text/`. {total} text files; {matched_warrants} warrant pages matched.\n"
+        );
+    } else {
+        let _ = writeln!(out, "Source: `records/town/text/`. {total} text files.\n");
+    }
+    for document in documents {
         let _ = writeln!(out, "### {}\n", document.label);
         out.push_str("```text\n");
         out.push_str(&document.excerpt);
@@ -353,6 +377,18 @@ fn section_town_text(out: &mut String, data: &ReportData) {
                 "no match"
             }
         );
+    }
+}
+
+fn town_text_priority(label: &str) -> u8 {
+    if label.starts_with("Grand list") {
+        0
+    } else if label.starts_with("Tax rates") {
+        1
+    } else if label.starts_with("Tax warrant") {
+        2
+    } else {
+        3
     }
 }
 
