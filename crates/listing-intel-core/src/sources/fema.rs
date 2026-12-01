@@ -6,11 +6,13 @@
 //! "no flood risk". A `STATIC_BFE` of `-9999` means the layer has no elevation,
 //! so the report carries no base flood elevation.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::sources::vcgi::{Transport, address_forms, normalize_address};
+use crate::sources::vcgi::{JsonResponse, Transport, address_forms, normalize_address};
 
 pub const NFHL_LAYER: &str =
     "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28/query";
@@ -21,6 +23,9 @@ pub const CENSUS_GEOCODER: &str =
 
 /// The "no elevation" sentinel the NFHL uses for a numeric field.
 const NO_ELEVATION: f64 = -9999.0;
+
+/// One retry after this delay covers a transient connection reset.
+const RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// A WGS84 longitude and latitude.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -128,9 +133,21 @@ pub fn flood_lookup<T: Transport>(
 ) -> Result<FloodReport> {
     let point = geocode(transport, address, town)?;
     let url = fema_query_url(&point);
-    let response = transport.get_json(&url)?;
+    let response = get_json_with_retry(transport, &url)?;
     ensure_arcgis_ok(&response.body, &url)?;
     Ok(parse_flood_body(&response.body, point, &url, retrieved_at))
+}
+
+/// Retry a network error once. A transient reset must not remove the flood
+/// row. The second failure stays an error, so the report names a gap.
+fn get_json_with_retry<T: Transport>(transport: &T, url: &str) -> Result<JsonResponse> {
+    match transport.get_json(url) {
+        Err(Error::Network { .. }) => {
+            std::thread::sleep(RETRY_DELAY);
+            transport.get_json(url)
+        }
+        result => result,
+    }
 }
 
 /// E911 point first, Census geocoder second.

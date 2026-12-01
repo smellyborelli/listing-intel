@@ -79,6 +79,9 @@ pub fn run(args: ReportArgs) -> Result<()> {
                 .sources
                 .last()
                 .map(|source| source.retrieved_at.clone());
+            if let Some(gap) = match_note_gap(report.match_note.as_deref()) {
+                gaps.push(gap);
+            }
             parcel = Some(report.parcel);
             transfers = report.transfers;
         }
@@ -599,6 +602,15 @@ fn latest_deed_book_page(transfers: &[Transfer]) -> Option<String> {
         })
 }
 
+/// A resolver match note becomes a Subject gap. The note names the stored
+/// address, so a person confirms it before relying on the parcel.
+fn match_note_gap(note: Option<&str>) -> Option<ReportGap> {
+    note.map(|note| ReportGap {
+        section: "Subject".to_string(),
+        message: note.to_string(),
+    })
+}
+
 fn missing_comps_gap() -> ReportGap {
     ReportGap {
         section: "Comps".to_string(),
@@ -641,6 +653,18 @@ fn has_same_sale(transfers: &[Transfer], candidate: &Transfer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resolver_match_note_becomes_a_subject_gap() {
+        let gap = match_note_gap(Some(
+            "Address matched E911 \"1 US ROUTE 4\" by house number; confirm the stored address.",
+        ))
+        .expect("gap");
+
+        assert_eq!(gap.section, "Subject");
+        assert!(gap.message.contains("confirm the stored address"));
+        assert!(match_note_gap(None).is_none());
+    }
 
     #[test]
     fn missing_csv_adds_a_comps_gap() {

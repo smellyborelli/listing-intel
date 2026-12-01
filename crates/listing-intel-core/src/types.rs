@@ -80,6 +80,9 @@ pub struct ParcelReport {
     pub parcel: Parcel,
     pub transfers: Vec<Transfer>,
     pub sources: Vec<SourceRef>,
+    /// Set when the resolver matched a stored address that differs from the
+    /// requested address. The note asks a person to confirm the stored value.
+    pub match_note: Option<String>,
 }
 
 impl ParcelReport {

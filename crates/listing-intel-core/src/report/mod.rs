@@ -1703,4 +1703,24 @@ mod tests {
         assert!(!markdown::render(&data()).contains("/Users/"));
         assert!(!html::render(&data()).contains("/Users/"));
     }
+
+    #[test]
+    fn a_parcelless_report_writes_four_files_and_keeps_the_subject_gap() {
+        let dir = report_temp_dir("parcelless");
+        let mut data = data();
+        data.parcel = None;
+        data.gaps.push(ReportGap {
+            section: "Subject".to_string(),
+            message: "no parcel matched for 1 Test Road".to_string(),
+        });
+
+        let paths = data.write(&dir).expect("write");
+
+        for path in [&paths.markdown, &paths.html, &paths.json, &paths.sources] {
+            assert!(path.exists(), "missing {}", path.display());
+        }
+        let markdown = std::fs::read_to_string(&paths.markdown).expect("markdown");
+        assert!(markdown.contains("no parcel matched for 1 Test Road"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

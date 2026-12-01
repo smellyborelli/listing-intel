@@ -145,6 +145,13 @@ impl TownTransport for TownHttp {
     }
 }
 
+/// The configured town names, used to find a town inside an address.
+pub fn configured_town_names() -> Vec<String> {
+    toml::from_str::<TownsFile>(TOWNS_TOML)
+        .map(|file| file.towns.into_iter().map(|town| town.name).collect())
+        .unwrap_or_default()
+}
+
 /// The configured adapter for a town, matched without case.
 pub fn town_config(name: &str) -> Option<TownConfig> {
     let file: TownsFile = toml::from_str(TOWNS_TOML).ok()?;
