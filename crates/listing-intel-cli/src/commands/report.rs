@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_zero_vcgi_value_is_suppressed_when_the_town_has_a_value() {
-        assert!(zero_value_gap(Some(0), Some(250_000)).is_none());
+        assert!(zero_value_gap(Some(0), Some(300_000)).is_none());
         assert!(zero_value_gap(Some(1), None).is_none());
         assert!(zero_value_gap(None, Some(0)).is_none());
     }
@@ -1025,20 +1025,20 @@ mod tests {
 --- page 1 ---
 SAMPLE TOWN 2026 GRAND LIST
 ----------------------------------------------------------------
-QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE | MUNICIPAL HOMESTEAD NONHOMESTEAD
+TEST OWNER ONE & TEST OWNER TWO | MUNICIPAL HOMESTEAD NONHOMESTEAD
 PO BOX 44 |
-|TOTAL REAL 250,000 250,000
-SAMPLE VT 05068-0044 |SPEC EXEMPTION 0
+|TOTAL REAL 300,000 300,000
+EXAMPLE VT 05000-0044 |SPEC EXEMPTION 0
 TAX MAP: 02-2002 |
 PROP DESC: 101 1 FAMILY |
-911 ADDR: 4088 VT RT 14 |
-PARCEL ID: 2002/ SPAN: 999-999-10002 |
-HOUSESITE: 240,000 ACRES: 3.00 R1 NS |GRAND LIST 2,500.00 2,500.00
+911 ADDR: 9 TEST ROAD |
+PARCEL ID: TESTID/ SPAN: 999-999-10002 |
+HOUSESITE: 240,000 ACRES: 3.00 R1 NS |GRAND LIST 3,000.00 3,000.00
 ";
 
     const PACK_TAX_RATES: &str = "\
 FY2026 Tax Rates
-set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333
+set the homestead tax rates at $1.7000 and the non-resident tax rate at $1.9000
 ";
 
     #[test]
@@ -1074,7 +1074,7 @@ set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333
         .unwrap();
 
         run(ReportArgs {
-            address: "4088 VT RT 14, Millbrook, VT 05068".to_string(),
+            address: "9 Test Road, Example, VT 05000".to_string(),
             town: None,
             zip: None,
             csv: None,
@@ -1118,19 +1118,19 @@ set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333
 
         let markdown = std::fs::read_to_string(out.join("report.md")).expect("markdown");
         assert!(
-            markdown.contains("current $250,000"),
+            markdown.contains("current $300,000"),
             "deal sheet misses the assessed value: {markdown}"
         );
         assert!(
-            markdown.contains("FY2026 resident estimate $4,343 at rate 1.7372"),
+            markdown.contains("FY2026 resident estimate $5,100 at rate 1.7000"),
             "deal sheet misses the annual tax: {markdown}"
         );
 
         let data: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(out.join("data.json")).unwrap())
                 .expect("data json");
-        assert_eq!(data["records_facts"]["assessed"].as_i64(), Some(250_000));
-        assert_eq!(data["records_facts"]["tax"].as_f64(), Some(4_343.0));
+        assert_eq!(data["records_facts"]["assessed"].as_i64(), Some(300_000));
+        assert_eq!(data["records_facts"]["tax"].as_f64(), Some(5_100.0));
 
         let _ = std::fs::remove_dir_all(dir);
     }

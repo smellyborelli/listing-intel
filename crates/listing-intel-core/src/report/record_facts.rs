@@ -1093,7 +1093,7 @@ fn address_matches(text: &str, address: &str) -> bool {
         .filter(|word| !word.chars().all(|character| character.is_ascii_digit()))
         .filter(|word| word.len() >= 4 && !SUFFIXES.contains(&word.as_str()))
         .collect();
-    // A route address such as `4088 VT RT 14` leaves no street word to test;
+    // A route address such as `40 VT RT 14` leaves no street word to test;
     // the whole-token house number alone names the parcel. A street word that
     // does remain must still match, so the number cannot select another road.
     distinctive.is_empty() || distinctive.iter().any(|word| upper.contains(word.as_str()))
@@ -1259,70 +1259,70 @@ mod tests {
 
     const ASSESSOR: &str = "\
 Vision Government Solutions
-Property Address: 1224 MARSH FAMILY ROAD
-Owner Name: GAUDET JESSICA A
-Mblu: 285/090 11592
-Total Value: $277,700
-Building Value: $210,000
-Land Value: $67,700
-Bedrooms: 4
+Property Address: 9 TEST ROAD
+Owner Name: TEST OWNER
+Mblu: 999/999 10002
+Total Value: $300,000
+Building Value: $230,000
+Land Value: $70,000
+Bedrooms: 3
 Full Baths: 2
 Half Baths: 1
-Living Area: 2,287
-Year Built: 1979
-Book: 145
-Page: 322
+Living Area: 2,000
+Year Built: 1990
+Book: 111
+Page: 222
 Owner                Price       Certificate   Book/Page   Instrument   Sale Date
-GAUDET JESSICA A     250,000     2021-0123     145/322     WARRANTY     06/15/2021
+TEST OWNER           150,000     TEST-CERT     111/222     WARRANTY     01/02/2020
 ";
 
     const GRAND_LIST: &str = "\
 --- page 366 ---
-05/01/2025 Town of Hartford Grand List Page 366 of 1123
+05/01/2025 Town of Example Grand List Page 366 of 1123
 ----------------------------------------------------------------
-GAUDET JESSICA A | MUNICIPAL HOMESTEAD NONHOMESTEAD
+TEST OWNER | MUNICIPAL HOMESTEAD NONHOMESTEAD
 PO BOX 311 |
-|TOTAL REAL 277,700 277,700
-WILDER VT 05088-0311 |SPEC EXEMPTION 0
-TAX MAP: 12-7177 |
+|TOTAL REAL 300,000 300,000
+EXAMPLE VT 05000-0311 |SPEC EXEMPTION 0
+TAX MAP: 02-2002 |
 PROP DESC: 101 1 FAMILY |
-911 ADDR: 1224 MARSH FAMILY ROAD |
-PARCEL ID: 11592/ SPAN: 285-090-11592 |
-HOUSESITE: 275,600 ACRES: 0.98 R1 NS |GRAND LIST 2,777.00 2,777.00
+911 ADDR: 9 TEST ROAD |
+PARCEL ID: TESTID/ SPAN: 999-999-10002 |
+HOUSESITE: 240,000 ACRES: 1.00 R1 NS |GRAND LIST 3,000.00 3,000.00
 ----------------------------------------------------------------
-GAUDETTE CATHERINE T | MUNICIPAL HOMESTEAD NONHOMESTEAD
+OTHER OWNER | MUNICIPAL HOMESTEAD NONHOMESTEAD
 ";
 
-    /// Two synthetic parcels on a route: an unrelated owner first, then the
-    /// subject at `4088 VT RT 14`.
+    /// Two synthetic parcels on a street: an unrelated owner first, then the
+    /// subject at `9 TEST ROAD`.
     const GRAND_LIST_ROUTE: &str = "\
 --- page 1 ---
 SAMPLE TOWN 2026 GRAND LIST
 ----------------------------------------------------------------
-NORTHGATE E FAMILY TRUST | MUNICIPAL HOMESTEAD NONHOMESTEAD
-PO BOX 9 |
+OTHER OWNER TRUST | MUNICIPAL HOMESTEAD NONHOMESTEAD
+PO BOX 90 |
 |TOTAL REAL 111,000 111,000
-SAMPLE VT 05068-0009 |SPEC EXEMPTION 0
+EXAMPLE VT 05000-0090 |SPEC EXEMPTION 0
 TAX MAP: 01-1001 |
 PROP DESC: 101 1 FAMILY |
-911 ADDR: 1200 SAMPLE HOLLOW ROAD |
-PARCEL ID: 1001/ SPAN: 999-999-10001 |
+911 ADDR: 10 TEST ROAD |
+PARCEL ID: TESTNEIGHBOR/ SPAN: 999-999-10003 |
 HOUSESITE: 100,000 ACRES: 2.00 R1 NS |GRAND LIST 1,110.00 1,110.00
-OWNER MAIL: PO BOX 9 SAMPLE VT |
+OWNER MAIL: PO BOX 90 EXAMPLE VT |
 DEED: BOOK 100 PAGE 10 |
 SALE DATE: 01/02/2020 |
 SALE PRICE: 90,000 |
 ----------------------------------------------------------------
-QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE | MUNICIPAL HOMESTEAD NONHOMESTEAD
+TEST OWNER ONE & TEST OWNER TWO | MUNICIPAL HOMESTEAD NONHOMESTEAD
 PO BOX 44 |
-|TOTAL REAL 250,000 250,000
-SAMPLE VT 05068-0044 |SPEC EXEMPTION 0
+|TOTAL REAL 300,000 300,000
+EXAMPLE VT 05000-0044 |SPEC EXEMPTION 0
 TAX MAP: 02-2002 |
 PROP DESC: 101 1 FAMILY |
-911 ADDR: 4088 VT RT 14 |
-PARCEL ID: 2002/ SPAN: 999-999-10002 |
-HOUSESITE: 240,000 ACRES: 3.00 R1 NS |GRAND LIST 2,500.00 2,500.00
-OWNER MAIL: PO BOX 44 SAMPLE VT |
+911 ADDR: 9 TEST ROAD |
+PARCEL ID: TESTID/ SPAN: 999-999-10002 |
+HOUSESITE: 240,000 ACRES: 3.00 R1 NS |GRAND LIST 3,000.00 3,000.00
+OWNER MAIL: PO BOX 44 EXAMPLE VT |
 DEED: BOOK 200 PAGE 20 |
 SALE DATE: 02/03/2021 |
 SALE PRICE: 200,000 |
@@ -1335,24 +1335,24 @@ SALE PRICE: 200,000 |
 --- page 1 ---
 SAMPLE TOWN 2026 GRAND LIST
 ----------------------------------------------------------------
-NORTHGATE E FAMILY TRUST
-NORTHGATE CLARK E
-1200 SAMPLE HOLLOW ROAD
+OTHER OWNER TRUST
+OTHER OWNER CLARK
+10 TEST ROAD
 TOTAL REAL 185,600
-SAMPLE VT 05068
+EXAMPLE VT 05000
 LOCA: 01-1001
 PROP DESC: 101 1 FAMILY
-PARCEL ID: 1001/ SPAN: 999-999-10001
+PARCEL ID: TESTNEIGHBOR/ SPAN: 999-999-10003
 HOUSESITE: 100,000 ACRES: 2.00
 ----------------------------------------------------------------
-QUARRY LILLA M NORTHGATE
-QUARRY LUCINDA MILNE
-4088 VT RT 14
-TOTAL REAL 269,600
-SAMPLE VT 05068
+TEST OWNER ONE & TEST OWNER TWO
+TEST OWNER THREE
+9 TEST ROAD
+TOTAL REAL 300,000
+EXAMPLE VT 05000
 LOCA: 02-2002
 PROP DESC: 101 1 FAMILY
-PARCEL ID: 2002/ SPAN: 999-999-10002
+PARCEL ID: TESTID/ SPAN: 999-999-10002
 HOUSESITE: 240,000 ACRES: 3.00
 ----------------------------------------------------------------
 ";
@@ -1361,8 +1361,8 @@ HOUSESITE: 240,000 ACRES: 3.00
 ----------------------------------------------------------------
 SAMPLE OWNER ONE
 1 TEST ROAD
-TOTAL REAL 250,000
-SAMPLE VT 05068
+TOTAL REAL 300,000
+EXAMPLE VT 05000
 CAT 2
 PROP DESC: 101 1 FAMILY
 PARCEL ID: 1001/ SPAN: 999-999-10001
@@ -1380,45 +1380,45 @@ Non-Resident: 0.9000
     fn an_assessor_card_text_parses_the_labelled_fields() {
         let facts = parse_assessor_text(ASSESSOR);
 
-        assert_eq!(facts.address.as_deref(), Some("1224 MARSH FAMILY ROAD"));
-        assert_eq!(facts.owner.as_deref(), Some("GAUDET JESSICA A"));
-        assert_eq!(facts.span.as_deref(), Some("285-090-11592"));
-        assert_eq!(facts.assessed, Some(277_700));
-        assert_eq!(facts.building_value, Some(210_000));
-        assert_eq!(facts.land_value, Some(67_700));
-        assert_eq!(facts.beds, Some(4.0));
+        assert_eq!(facts.address.as_deref(), Some("9 TEST ROAD"));
+        assert_eq!(facts.owner.as_deref(), Some("TEST OWNER"));
+        assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
+        assert_eq!(facts.assessed, Some(300_000));
+        assert_eq!(facts.building_value, Some(230_000));
+        assert_eq!(facts.land_value, Some(70_000));
+        assert_eq!(facts.beds, Some(3.0));
         assert_eq!(facts.baths, Some(2.5));
-        assert_eq!(facts.living_area_sqft, Some(2_287));
-        assert_eq!(facts.year_built, Some(1979));
-        assert_eq!(facts.last_sale_date.as_deref(), Some("2021-06-15"));
-        assert_eq!(facts.last_sale_price, Some(250_000));
-        assert_eq!(facts.book.as_deref(), Some("145"));
-        assert_eq!(facts.page.as_deref(), Some("322"));
+        assert_eq!(facts.living_area_sqft, Some(2_000));
+        assert_eq!(facts.year_built, Some(1990));
+        assert_eq!(facts.last_sale_date.as_deref(), Some("2020-01-02"));
+        assert_eq!(facts.last_sale_price, Some(150_000));
+        assert_eq!(facts.book.as_deref(), Some("111"));
+        assert_eq!(facts.page.as_deref(), Some("222"));
     }
 
     #[test]
     fn the_grand_list_group_is_selected_by_address() {
         let facts = parse_grand_list_text(
             GRAND_LIST,
-            Some("1224 Marsh Family Rd Hartford, VT 05001"),
+            Some("9 Test Road, Example, VT 05000"),
             None,
             None,
         )
         .expect("grand list facts");
 
-        assert_eq!(facts.owner.as_deref(), Some("GAUDET JESSICA A"));
-        assert_eq!(facts.span.as_deref(), Some("285-090-11592"));
-        assert_eq!(facts.address.as_deref(), Some("1224 MARSH FAMILY ROAD"));
-        assert_eq!(facts.assessed, Some(277_700));
-        assert_eq!(facts.tax_map.as_deref(), Some("12-7177"));
-        assert_eq!(facts.acres, Some(0.98));
+        assert_eq!(facts.owner.as_deref(), Some("TEST OWNER"));
+        assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
+        assert_eq!(facts.address.as_deref(), Some("9 TEST ROAD"));
+        assert_eq!(facts.assessed, Some(300_000));
+        assert_eq!(facts.tax_map.as_deref(), Some("02-2002"));
+        assert_eq!(facts.acres, Some(1.0));
     }
 
     #[test]
     fn a_route_address_selects_the_subject_grand_list_group() {
         let facts = parse_grand_list_text(
             GRAND_LIST_ROUTE,
-            Some("4088 VT Route 14, Millbrook, VT 05068"),
+            Some("9 Test Road, Example, VT 05000"),
             None,
             None,
         )
@@ -1426,11 +1426,11 @@ Non-Resident: 0.9000
 
         assert_eq!(
             facts.owner.as_deref(),
-            Some("QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE")
+            Some("TEST OWNER ONE & TEST OWNER TWO")
         );
-        assert_eq!(facts.address.as_deref(), Some("4088 VT RT 14"));
+        assert_eq!(facts.address.as_deref(), Some("9 TEST ROAD"));
         assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
-        assert_eq!(facts.assessed, Some(250_000));
+        assert_eq!(facts.assessed, Some(300_000));
     }
 
     #[test]
@@ -1439,11 +1439,11 @@ Non-Resident: 0.9000
         // number is the only token that can match.
         assert!(address_matches(
             "911 ADDR: 40 VT RT 14 |",
-            "40 VT Route 14, Sample, VT 05068"
+            "40 VT Route 14, Sample, VT 05000"
         ));
         assert!(!address_matches(
-            "911 ADDR: 4088 VT RT 14 |",
-            "40 VT Route 14, Sample, VT 05068"
+            "911 ADDR: 41 VT RT 14 |",
+            "40 VT Route 14, Sample, VT 05000"
         ));
     }
 
@@ -1451,22 +1451,22 @@ Non-Resident: 0.9000
     fn a_street_word_still_guards_the_house_number() {
         assert!(address_matches(
             "911 ADDR: 40 SAMPLE ROAD |",
-            "40 Sample Road, Sample, VT 05068"
+            "40 Sample Road, Sample, VT 05000"
         ));
         assert!(!address_matches(
             "911 ADDR: 40 SAMPLE ROAD |",
-            "40 Other Road, Sample, VT 05068"
+            "40 Other Road, Sample, VT 05000"
         ));
     }
 
     #[test]
     fn a_sentence_with_both_rate_labels_keeps_the_first_rate_resident() {
         let text = "FY2026 Tax Rates\n\
-set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333\n";
+set the homestead tax rates at $1.7000 and the non-resident tax rate at $1.9000\n";
 
         let rate = parse_tax_rate_text(text).expect("rate");
 
-        assert_eq!(rate.rate, Some(1.7372));
+        assert_eq!(rate.rate, Some(1.7));
         assert_eq!(rate.class, "resident");
         assert_eq!(rate.fy, Some(2026));
     }
@@ -1475,30 +1475,33 @@ set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333\
     fn a_short_grand_list_block_reads_only_its_own_parcel() {
         let facts = parse_grand_list_text(
             GRAND_LIST_SHORT_BLOCKS,
-            Some("4088 VT Route 14, Sample, VT 05068"),
+            Some("9 Test Road, Example, VT 05000"),
             None,
             None,
         )
         .expect("grand list facts");
 
         // The first line of the owner run, not the parcel above.
-        assert_eq!(facts.owner.as_deref(), Some("QUARRY LILLA M NORTHGATE"));
+        assert_eq!(
+            facts.owner.as_deref(),
+            Some("TEST OWNER ONE & TEST OWNER TWO")
+        );
         assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
-        assert_eq!(facts.assessed, Some(269_600));
+        assert_eq!(facts.assessed, Some(300_000));
     }
 
     #[test]
     fn a_wrapped_rate_sentence_keeps_the_nonresident_rate() {
         let text = "\
 FY2026 Tax Rates
-New Tax Rate: a motion to set the homestead tax rates at $1.7372 and the non-resident tax rate at
-$1.9333 and a second followed.
+New Tax Rate: a motion to set the homestead tax rates at $1.7000 and the non-resident tax rate at
+$1.9000 and a second followed.
 ";
 
         let rate = parse_tax_rate_text(text).expect("rate");
 
-        assert_eq!(rate.rate, Some(1.7372));
-        assert_eq!(rate.nonresident, Some(1.9333));
+        assert_eq!(rate.rate, Some(1.7));
+        assert_eq!(rate.nonresident, Some(1.9));
         assert_eq!(rate.class, "resident");
     }
 
@@ -1506,24 +1509,23 @@ $1.9333 and a second followed.
     fn a_two_line_owner_keeps_the_first_line() {
         let text = "\
 ----------------------------------------------------------------
-QUARRY, LILLA M, NORTHGATE & STORM | MUNICIPAL HOMESTEAD NONHOMESTEAD
-LUCINDA MILNE |LAND 86,000
-4088 VT RT 14
-TOTAL REAL 269,600
-SAMPLE VT 05068
+TEST OWNER ONE & TEST OWNER TWO | MUNICIPAL HOMESTEAD NONHOMESTEAD
+TEST OWNER THREE |LAND 86,000
+9 TEST ROAD
+TOTAL REAL 300,000
+EXAMPLE VT 05000
 LOCA: 02-2002
 PROP DESC: 101 1 FAMILY
-PARCEL ID: 2002/ SPAN: 999-999-10002
+PARCEL ID: TESTID/ SPAN: 999-999-10002
 HOUSESITE: 240,000 ACRES: 3.00
 ----------------------------------------------------------------
 ";
 
-        let facts =
-            parse_grand_list_text(text, Some("4088 VT Route 14"), None, None).expect("facts");
+        let facts = parse_grand_list_text(text, Some("9 Test Road"), None, None).expect("facts");
 
         assert_eq!(
             facts.owner.as_deref(),
-            Some("QUARRY, LILLA M, NORTHGATE & STORM")
+            Some("TEST OWNER ONE & TEST OWNER TWO")
         );
         assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
     }
@@ -1565,16 +1567,12 @@ HOUSESITE: 240,000 ACRES: 3.00
 
     #[test]
     fn a_grand_list_group_scores_the_span_and_owner() {
-        let facts = parse_grand_list_text(
-            GRAND_LIST,
-            None,
-            Some("GAUDET JESSICA A"),
-            Some("285-090-11592"),
-        )
-        .expect("grand list facts");
+        let facts =
+            parse_grand_list_text(GRAND_LIST, None, Some("TEST OWNER"), Some("999-999-10002"))
+                .expect("grand list facts");
 
-        assert_eq!(facts.owner.as_deref(), Some("GAUDET JESSICA A"));
-        assert_eq!(facts.assessed, Some(277_700));
+        assert_eq!(facts.owner.as_deref(), Some("TEST OWNER"));
+        assert_eq!(facts.assessed, Some(300_000));
     }
 
     #[test]
@@ -1586,16 +1584,16 @@ HOUSESITE: 240,000 ACRES: 3.00
         fs::write(dir.join("town/text/grand-list.txt"), GRAND_LIST).unwrap();
         fs::write(dir.join("town/text/tax-rates.txt"), TAX_RATES).unwrap();
 
-        let facts = collect_record_facts(&dir, Some("1224 Marsh Family Rd Hartford, VT 05001"))
-            .expect("facts");
+        let facts =
+            collect_record_facts(&dir, Some("9 Test Road, Example, VT 05000")).expect("facts");
 
-        assert_eq!(facts.assessed, Some(277_700));
+        assert_eq!(facts.assessed, Some(300_000));
         assert_eq!(facts.tax_rate, Some(1.0));
         assert_eq!(facts.tax_rate_nonresident, Some(0.9));
-        assert_eq!(facts.tax, Some(2_777.0));
+        assert_eq!(facts.tax, Some(3_000.0));
         // The rate document names rates, not the parcel's class.
         assert_eq!(facts.tax_class, None);
-        assert_eq!(facts.last_sale_price, Some(250_000));
+        assert_eq!(facts.last_sale_price, Some(150_000));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1607,7 +1605,7 @@ HOUSESITE: 240,000 ACRES: 3.00
 
         let facts = collect_record_facts(&dir, None).expect("facts");
 
-        assert_eq!(facts.tax, Some(2_777.0));
+        assert_eq!(facts.tax, Some(3_000.0));
         // The row's HOMESTEAD column header is not a class marker.
         assert_eq!(facts.tax_class, None);
 
@@ -1630,10 +1628,10 @@ HOUSESITE: 240,000 ACRES: 3.00
 
     #[test]
     fn a_date_and_price_on_different_lines_is_one_sale() {
-        let text = "Sale Date\n06/15/2021\nSold Price\n$250,000\n";
+        let text = "Sale Date\n01/02/2020\nSold Price\n$150,000\n";
         let facts = parse_assessor_text(text);
 
-        assert_eq!(facts.last_sale_date.as_deref(), Some("2021-06-15"));
-        assert_eq!(facts.last_sale_price, Some(250_000));
+        assert_eq!(facts.last_sale_date.as_deref(), Some("2020-01-02"));
+        assert_eq!(facts.last_sale_price, Some(150_000));
     }
 }

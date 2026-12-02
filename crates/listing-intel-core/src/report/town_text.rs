@@ -430,7 +430,7 @@ mod tests {
 Grand list 2026
 ROW 01
 ROW 02
-SMITH JOHN 1 TEST ROAD 250000
+SMITH JOHN 1 TEST ROAD 300000
 ROW 05
 ROW 06
 ROW 07
@@ -440,7 +440,7 @@ ROW 08
         let (excerpt, matched) = excerpt(DocumentKind::GrandList, text, Some("SMITH JOHN"), None);
 
         assert!(matched);
-        assert!(excerpt.contains("SMITH JOHN 1 TEST ROAD 250000"));
+        assert!(excerpt.contains("SMITH JOHN 1 TEST ROAD 300000"));
     }
 
     #[test]
@@ -449,7 +449,7 @@ ROW 08
 Grand list
 ROW 01
 ROW 02
-40 TEST ROAD 250000
+40 TEST ROAD 300000
 ROW 05
 ";
 
@@ -461,7 +461,7 @@ ROW 05
         );
 
         assert!(matched);
-        assert!(excerpt.contains("40 TEST ROAD 250000"));
+        assert!(excerpt.contains("40 TEST ROAD 300000"));
     }
 
     #[test]
@@ -469,7 +469,7 @@ ROW 05
         let mut rows: Vec<String> = (1..=20)
             .map(|index| format!("ROW {index:02} TOTAL 1048,700"))
             .collect();
-        rows.push("TEST OWNER 40 TEST ROAD 250000".to_string());
+        rows.push("TEST OWNER 40 TEST ROAD 300000".to_string());
         rows.extend((1..=5).map(|index| format!("TAIL {index:02} 1048,700")));
         let text = rows.join("\n");
 
@@ -486,14 +486,14 @@ ROW 05
 
     #[test]
     fn a_common_middle_name_does_not_select_another_parcel() {
-        // The subject owner carries NORTHGATE as a middle name. The earlier
-        // parcel's owner is NORTHGATE too, so an any-token match selects the
+        // The subject owner shares OWNER with the earlier parcel. The earlier
+        // parcel's owner carries OWNER too, so an any-token match selects the
         // wrong parcel and the earlier window fills the cap.
         let text = "\
 Grand list 2026
 ROW 01
 ROW 02
-NORTHGATE E FAMILY TRUST 1200 SAMPLE HOLLOW ROAD 111000
+OTHER OWNER TRUST 10 SAMPLE ROAD 111000
 ROW 04
 ROW 05
 ROW 06
@@ -504,7 +504,7 @@ ROW 10
 ROW 11
 ROW 12
 ROW 13
-QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE 4088 SAMPLE ROAD 250000
+TEST OWNER ONE & TEST OWNER TWO 9 TEST ROAD 300000
 ROW 15
 ROW 16
 ";
@@ -512,15 +512,15 @@ ROW 16
         let (excerpt, matched) = excerpt(
             DocumentKind::GrandList,
             text,
-            Some("QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE"),
-            Some("4088 Sample Road, Sample, VT 05068"),
+            Some("TEST OWNER ONE & TEST OWNER TWO"),
+            Some("9 Test Road, Example, VT 05000"),
         );
 
         assert!(matched);
-        assert!(excerpt.contains("QUARRY LILLA M NORTHGATE"));
-        assert!(excerpt.contains("4088 SAMPLE ROAD"));
-        assert!(!excerpt.contains("NORTHGATE E FAMILY TRUST"));
-        assert!(!excerpt.contains("1200 SAMPLE HOLLOW ROAD"));
+        assert!(excerpt.contains("TEST OWNER ONE & TEST OWNER TWO"));
+        assert!(excerpt.contains("9 TEST ROAD"));
+        assert!(!excerpt.contains("OTHER OWNER TRUST"));
+        assert!(!excerpt.contains("10 SAMPLE ROAD"));
     }
 
     #[test]
@@ -531,7 +531,7 @@ ROW 16
 Grand list 2026
 ROW 01
 ROW 02
-LILLA M NORTHGATE 99 OTHER ROAD 111000
+OWNER ONE & OWNER TWO 99 OTHER ROAD 111000
 ROW 04
 ROW 05
 ";
@@ -539,83 +539,83 @@ ROW 05
         let (excerpt, matched) = excerpt(
             DocumentKind::GrandList,
             text,
-            Some("QUARRY LILLA M NORTHGATE"),
-            Some("4088 Sample Road"),
+            Some("TEST OWNER ONE & TEST OWNER TWO"),
+            Some("9 Test Road, Example, VT 05000"),
         );
 
         assert!(matched);
-        assert!(excerpt.contains("LILLA M NORTHGATE"));
+        assert!(excerpt.contains("OWNER ONE & OWNER TWO"));
     }
 
     #[test]
     fn the_parcel_owner_and_address_lines_are_in_the_excerpt() {
         let text = "\
 --- page 366 ---
-05/01/2025 Town of Hartford Grand List Page 366 of 1123
+05/01/2025 Town of Example Grand List Page 366 of 1123
 ----------------------------------------------------------------
-GAUDET JESSICA A | MUNICIPAL HOMESTEAD NONHOMESTEAD
+TEST OWNER | MUNICIPAL HOMESTEAD NONHOMESTEAD
 PO BOX 311 |
-|TOTAL REAL 277,700 277,700
-WILDER VT 05088-0311 |SPEC EXEMPTION 0
-TAX MAP: 12-7177 |
+|TOTAL REAL 300,000 300,000
+EXAMPLE VT 05000-0311 |SPEC EXEMPTION 0
+TAX MAP: 02-2002 |
 PROP DESC: 101 1 FAMILY |
-911 ADDR: 1224 MARSH FAMILY ROAD |
-PARCEL ID: 11592/ SPAN: 285-090-11592 |
-HOUSESITE: 275,600 ACRES: 0.98 R1 NS |GRAND LIST 2,777.00 2,777.00
+911 ADDR: 9 TEST ROAD |
+PARCEL ID: TESTID/ SPAN: 999-999-10002 |
+HOUSESITE: 240,000 ACRES: 1.00 R1 NS |GRAND LIST 3,000.00 3,000.00
 ----------------------------------------------------------------
-GAUDETTE CATHERINE T | MUNICIPAL HOMESTEAD NONHOMESTEAD
+OTHER OWNER | MUNICIPAL HOMESTEAD NONHOMESTEAD
 ";
 
         let (excerpt, matched) = excerpt(
             DocumentKind::GrandList,
             text,
             None,
-            Some("1224 Marsh Family Rd Hartford, VT 05001"),
+            Some("9 Test Road, Example, VT 05000"),
         );
 
         assert!(matched);
-        assert!(excerpt.contains("GAUDET JESSICA A"));
-        assert!(excerpt.contains("911 ADDR: 1224 MARSH FAMILY ROAD"));
+        assert!(excerpt.contains("TEST OWNER"));
+        assert!(excerpt.contains("911 ADDR: 9 TEST ROAD"));
         assert!(!excerpt.contains("--- page 366 ---"));
     }
 
     #[test]
     fn a_grand_list_excerpt_stops_at_the_parcel_boundary() {
         // Two adjacent parcels in the printed block layout. The subject block
-        // follows the Litchfield block, so a window that reaches back six
-        // lines picks up the neighbour.
+        // follows the sample block, so a window that reaches back six lines
+        // picks up the neighbour.
         let text = "\
 --- page 262 ---
 SAMPLE TOWN 2026 GRAND LIST
 ----------------------------------------------------------------
-WOOD, THANE & LYNN | MUNICIPAL HOMESTEAD NONHOMESTEAD
+OTHER OWNER ONE & OTHER OWNER TWO | MUNICIPAL HOMESTEAD NONHOMESTEAD
 |LAND 185,600
-153 TRACY DR |BUILDING 0
+10 SAMPLE ROAD |BUILDING 0
 |TOTAL REAL 185,600 185,600
-BURLINGTON VT 05408 |SPEC EXEMPTION 0
-LOCA A: LITCHFIELD LN |
+EXAMPLE VT 05000 |SPEC EXEMPTION 0
+LOCA A: SAMPLE LN |
 PROP DESC: 98 Acres |
-PARCEL ID: E--698~ SPAN: 534-168-11305 |
+PARCEL ID: NB1/ SPAN: 999-999-10003 |
 HOUSESITE: 0 ACRES: 98.00 W S |GRAND LIST 1,856.00 1,856.00
 ----------------------------------------------------------------
-WOODARD, LILLA M, STANLEY & STORM | MUNICIPAL HOMESTEAD NONHOMESTEAD
-LUCINDA MILNE |LAND 86,000
-4088 VT RT 14 |BUILDING 183,600
-|TOTAL REAL 269,600 269,600
-SOUTH ROYALTON VT 05068 |SPEC EXEMPTION 0
-LOCA A: VT RT 14 |
+TEST OWNER ONE & TEST OWNER TWO | MUNICIPAL HOMESTEAD NONHOMESTEAD
+TEST OWNER THREE |LAND 86,000
+9 TEST ROAD |BUILDING 183,600
+|TOTAL REAL 300,000 300,000
+EXAMPLE VT 05000 |SPEC EXEMPTION 0
+LOCA A: TEST ROAD |
 PROP DESC: 0.53 AC & DWELLING |
-PARCEL ID: S--420~ SPAN: 534-168-11266 |
-HOUSESITE: 269,600 ACRES: 0.53 R1 T |GRAND LIST 2,696.00 2,696.00
+PARCEL ID: TESTID/ SPAN: 999-999-10002 |
+HOUSESITE: 240,000 ACRES: 0.53 R1 T |GRAND LIST 3,000.00 3,000.00
 ----------------------------------------------------------------
-WOODCHUCK VENTURES LLC | MUNICIPAL HOMESTEAD NONHOMESTEAD
+OTHER VENTURES LLC | MUNICIPAL HOMESTEAD NONHOMESTEAD
 |LAND 140,400
-1358 DAVIS ROAD |BUILDING 517,900
+20 OTHER ROAD |BUILDING 517,900
 |TOTAL REAL 658,300 658,300
-SOUTH ROYALTON VT 05068 |SPEC EXEMPTION 0
-LOCA A: DAVIS RD |
+EXAMPLE VT 05000 |SPEC EXEMPTION 0
+LOCA A: OTHER RD |
 PROP DESC: 22.0 AC & HORSE BARNS WITH TWO APTS. |
-PARCEL ID: X--135~ SPAN: 534-168-10967 |
+PARCEL ID: NB2/ SPAN: 999-999-10004 |
 HOUSESITE: 0 ACRES: 22.00 C C |GRAND LIST 6,583.00 6,583.00
 ----------------------------------------------------------------
 ";
@@ -623,18 +623,18 @@ HOUSESITE: 0 ACRES: 22.00 C C |GRAND LIST 6,583.00 6,583.00
         let (excerpt, matched) = excerpt(
             DocumentKind::GrandList,
             text,
-            Some("WOODARD, LILLA M, STANLEY & STORM"),
-            Some("4088 VT RT 14, South Royalton, VT 05068"),
+            Some("TEST OWNER ONE & TEST OWNER TWO"),
+            Some("9 Test Road, Example, VT 05000"),
         );
 
         assert!(matched);
-        assert!(excerpt.starts_with("WOODARD, LILLA M, STANLEY & STORM"));
-        assert!(excerpt.contains("PARCEL ID: S--420~ SPAN: 534-168-11266"));
-        assert!(excerpt.ends_with("GRAND LIST 2,696.00 2,696.00"));
-        assert!(!excerpt.contains("LOCA A: LITCHFIELD LN"));
-        assert!(!excerpt.contains("534-168-11305"));
-        assert!(!excerpt.contains("WOOD, THANE"));
-        assert!(!excerpt.contains("WOODCHUCK VENTURES LLC"));
+        assert!(excerpt.starts_with("TEST OWNER ONE & TEST OWNER TWO"));
+        assert!(excerpt.contains("PARCEL ID: TESTID/ SPAN: 999-999-10002"));
+        assert!(excerpt.ends_with("GRAND LIST 3,000.00 3,000.00"));
+        assert!(!excerpt.contains("LOCA A: SAMPLE LN"));
+        assert!(!excerpt.contains("999-999-10003"));
+        assert!(!excerpt.contains("OTHER OWNER ONE"));
+        assert!(!excerpt.contains("OTHER VENTURES LLC"));
     }
 
     #[test]

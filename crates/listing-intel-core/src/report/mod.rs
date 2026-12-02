@@ -2872,10 +2872,10 @@ mod tests {
 
     fn records_facts() -> RecordFacts {
         RecordFacts {
-            assessed: Some(269_600),
-            tax: Some(4_683.49),
-            tax_rate: Some(1.7372),
-            tax_rate_nonresident: Some(1.9333),
+            assessed: Some(300_000),
+            tax: Some(5_100.0),
+            tax_rate: Some(1.7),
+            tax_rate_nonresident: Some(1.9),
             tax_fy: Some(2026),
             grand_list_source: true,
             ..RecordFacts::default()
@@ -2885,12 +2885,12 @@ mod tests {
     #[test]
     fn the_records_assessed_row_prints_the_vcgi_prior_and_delta() {
         let mut data = data();
-        data.parcel.as_mut().unwrap().total_value = Some(121_800);
+        data.parcel.as_mut().unwrap().total_value = Some(150_000);
         data.records_facts = Some(records_facts());
 
         let (value, source) = deal_assessed(&data);
 
-        assert_eq!(value, "current $269,600; prior $121,800; delta +121.3%");
+        assert_eq!(value, "current $300,000; prior $150,000; delta +100.0%");
         assert_eq!(source, GRAND_LIST_RECORD_SOURCE);
     }
 
@@ -2899,12 +2899,12 @@ mod tests {
         let mut without_parcel = data();
         without_parcel.parcel = None;
         without_parcel.records_facts = Some(records_facts());
-        assert_eq!(deal_assessed(&without_parcel).0, "current $269,600");
+        assert_eq!(deal_assessed(&without_parcel).0, "current $300,000");
 
         let mut matching = data();
-        matching.parcel.as_mut().unwrap().total_value = Some(269_600);
+        matching.parcel.as_mut().unwrap().total_value = Some(300_000);
         matching.records_facts = Some(records_facts());
-        assert_eq!(deal_assessed(&matching).0, "current $269,600");
+        assert_eq!(deal_assessed(&matching).0, "current $300,000");
     }
 
     #[test]
@@ -2916,8 +2916,8 @@ mod tests {
 
         assert_eq!(
             value,
-            "FY2026 resident estimate $4,683.49 at rate 1.7372; \
-nonresident estimate $5,212.18 at rate 1.9333"
+            "FY2026 resident estimate $5,100 at rate 1.7000; \
+nonresident estimate $5,700 at rate 1.9000"
         );
         assert_eq!(source, GRAND_LIST_RECORD_SOURCE);
     }
@@ -2931,7 +2931,7 @@ nonresident estimate $5,212.18 at rate 1.9333"
         classed_data.records_facts = Some(classed);
         assert_eq!(
             deal_tax(&classed_data).0,
-            "FY2026 resident estimate $4,683.49 at rate 1.7372"
+            "FY2026 resident estimate $5,100 at rate 1.7000"
         );
 
         // One rate only: the single-rate wording, with no class marker.
@@ -2942,7 +2942,7 @@ nonresident estimate $5,212.18 at rate 1.9333"
         one_rate_data.records_facts = Some(one_rate);
         assert_eq!(
             deal_tax(&one_rate_data).0,
-            "FY2026 unknown estimate $4,683.49 at rate 1.7372"
+            "FY2026 unknown estimate $5,100 at rate 1.7000"
         );
     }
 
