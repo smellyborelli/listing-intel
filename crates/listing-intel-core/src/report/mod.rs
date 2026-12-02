@@ -1273,8 +1273,8 @@ pub(crate) fn existing_building(data: &ReportData) -> (Vec<Vec<String>>, bool) {
     let present = living_area.is_some()
         || year.is_some()
         || beds_baths.is_some()
-        || last_sale_price.is_some()
-        || list_price.is_some();
+        || last_sale.is_some()
+        || list.is_some();
 
     let mut rows = Vec::new();
     if let Some((area, source)) = living_area {
