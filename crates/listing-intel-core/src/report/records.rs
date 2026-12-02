@@ -5,8 +5,9 @@
 //! documents; this module copies those files into the pack and writes the
 //! manifest.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -980,6 +981,7 @@ impl RecordBuilder<'_> {
     fn copy_records_dir(&mut self, dir: &Path) {
         let (inputs, gaps) = collect_records(dir);
         self.gaps.extend(gaps);
+        let inputs = dedupe_by_content(inputs, &mut self.gaps);
 
         let mut planned = plan_records(&inputs);
         planned.sort_by(|left, right| {
@@ -1195,6 +1197,53 @@ struct PlannedCopy {
     display: String,
 }
 
+/// Drop files whose bytes duplicate an earlier file, so one record saved twice
+/// keeps a single copy. The first path wins; the plan and manifest see only
+/// the deduped set.
+fn dedupe_by_content(inputs: Vec<SavedInput>, gaps: &mut Vec<ReportGap>) -> Vec<SavedInput> {
+    let mut seen = HashSet::new();
+    let mut kept = Vec::new();
+    for input in inputs {
+        match content_hash(&input.source) {
+            Ok(hash) => {
+                if seen.insert(hash) {
+                    kept.push(input);
+                }
+            }
+            Err(error) => {
+                gaps.push(ReportGap {
+                    section: "Records".to_string(),
+                    message: format!(
+                        "Could not read {} to check for duplicate content: {error}",
+                        file_label(&input.source)
+                    ),
+                });
+                kept.push(input);
+            }
+        }
+    }
+    kept
+}
+
+fn content_hash(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&digest);
+    Ok(hash)
+}
+
 fn collect_records(dir: &Path) -> (Vec<SavedInput>, Vec<ReportGap>) {
     let mut inputs = Vec::new();
     let mut gaps = Vec::new();
@@ -1223,6 +1272,9 @@ fn collect_records(dir: &Path) -> (Vec<SavedInput>, Vec<ReportGap>) {
 
     for entry in items {
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".DS_Store" {
+            continue;
+        }
         let kind = match entry.file_type() {
             Ok(kind) => kind,
             Err(error) => {
@@ -1303,6 +1355,9 @@ fn collect_tree(
 
     for entry in items {
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".DS_Store" {
+            continue;
+        }
         let child_relative = if relative.is_empty() {
             name.clone()
         } else {
@@ -1552,7 +1607,7 @@ mod tests {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).unwrap();
             }
-            fs::write(&path, b"record").unwrap();
+            fs::write(&path, format!("record: {file}")).unwrap();
         }
 
         let out = dir.join("pack");
@@ -1595,7 +1650,7 @@ mod tests {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).unwrap();
             }
-            fs::write(&path, b"record").unwrap();
+            fs::write(&path, format!("record: {file}")).unwrap();
         }
 
         let out = dir.join("pack");
@@ -1851,7 +1906,11 @@ mod tests {
         for category in RecordCategory::ALL {
             let folder = saved.join(category.folder());
             fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join("record.pdf"), b"%PDF record").unwrap();
+            fs::write(
+                folder.join("record.pdf"),
+                format!("%PDF {}", category.folder()),
+            )
+            .unwrap();
         }
 
         let out = dir.join("pack");
@@ -1985,6 +2044,91 @@ mod tests {
                 .rows
                 .iter()
                 .any(|row| row.file == "records/other/dup-2.pdf")
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn identical_content_keeps_one_copy() {
+        let dir = temp_dir("content-dedupe");
+        let saved = dir.join("saved");
+        fs::create_dir_all(saved.join("assessor")).unwrap();
+        fs::create_dir_all(saved.join("town")).unwrap();
+        fs::write(saved.join("assessor-card.pdf"), b"%PDF assessor").unwrap();
+        fs::write(saved.join("assessor/assessor-card.pdf"), b"%PDF assessor").unwrap();
+        fs::write(saved.join("zoning.pdf"), b"%PDF zoning").unwrap();
+        fs::write(saved.join("town/zoning.pdf"), b"%PDF zoning").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records_with(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+            OcrMode::Disabled,
+        )
+        .expect("prepare records");
+
+        assert!(out.join("records/assessor/assessor-card.pdf").is_file());
+        assert!(!out.join("records/assessor/assessor-card-2.pdf").exists());
+        assert!(out.join("records/town/zoning.pdf").is_file());
+        assert!(!out.join("records/town/zoning-2.pdf").exists());
+        assert_eq!(prepared.report.present_count(), 2);
+        assert_eq!(
+            prepared
+                .report
+                .rows
+                .iter()
+                .filter(|row| row.record == "assessor-card")
+                .count(),
+            1
+        );
+        let manifest = prepared.report.manifest_csv_string().expect("manifest");
+        assert_eq!(manifest.matches("assessor,assessor-card,").count(), 1);
+        assert_eq!(manifest.matches("town,zoning,").count(), 1);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ds_store_is_skipped() {
+        let dir = temp_dir("ds-store");
+        let saved = dir.join("saved");
+        let town = saved.join("town");
+        fs::create_dir_all(&town).unwrap();
+        fs::write(saved.join(".DS_Store"), b"junk").unwrap();
+        fs::write(town.join(".DS_Store"), b"junk").unwrap();
+        fs::write(town.join("tax-bill.pdf"), b"%PDF bill").unwrap();
+
+        let out = dir.join("pack");
+        let prepared = prepare_records_with(
+            &out,
+            &RecordSources {
+                records_dir: Some(saved),
+                ..RecordSources::default()
+            },
+            &context(example_links(), 0),
+            OcrMode::Disabled,
+        )
+        .expect("prepare records");
+
+        assert!(!out.join("records/other/.DS_Store").exists());
+        assert!(!out.join("records/town/.DS_Store").exists());
+        assert!(
+            !prepared
+                .report
+                .rows
+                .iter()
+                .any(|row| row.file.contains(".DS_Store"))
+        );
+        assert!(
+            !prepared
+                .gaps
+                .iter()
+                .any(|gap| gap.message.contains(".DS_Store"))
         );
 
         let _ = fs::remove_dir_all(dir);
@@ -2444,8 +2588,8 @@ mod tests {
         let saved = dir.join("saved/town");
         fs::create_dir_all(saved.join("a")).unwrap();
         fs::create_dir_all(saved.join("b")).unwrap();
-        fs::write(saved.join("a/warrant.pdf"), b"record").unwrap();
-        fs::write(saved.join("b/warrant.pdf"), b"record").unwrap();
+        fs::write(saved.join("a/warrant.pdf"), b"record a").unwrap();
+        fs::write(saved.join("b/warrant.pdf"), b"record b").unwrap();
 
         let out = dir.join("pack");
         let prepared = prepare_records_with(

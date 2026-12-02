@@ -852,29 +852,6 @@ pub(crate) fn market_county(points: &[MarketPoint]) -> Option<String> {
         .filter(|county| !county.is_empty())
 }
 
-/// One sentence naming every metric the market did not report.
-pub(crate) fn market_gap_sentence(gaps: &[MarketGap]) -> Option<String> {
-    let mut labels: Vec<String> = Vec::new();
-    for gap in gaps {
-        let label = match gap.metric.as_str() {
-            // Mid-sentence, a common-noun label starts lowercase.
-            "median_sale_price" => "median sale price".to_string(),
-            "for_sale_inventory" => "for-sale listings".to_string(),
-            _ => market_metric_label(&gap.metric, &gap.geo),
-        };
-        if !labels.contains(&label) {
-            labels.push(label);
-        }
-    }
-    if labels.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "Not available for this market: {}.",
-        labels.join(", ")
-    ))
-}
-
 /// The human source names behind the points and gaps, joined for prose.
 pub(crate) fn market_sources(points: &[MarketPoint], gaps: &[MarketGap]) -> String {
     let mut names: Vec<&str> = Vec::new();
@@ -946,9 +923,10 @@ pub(crate) fn trim_number(value: f64) -> String {
 /// A deal-sheet fact that is not in the pack. Never `0` or `not reported`.
 pub(crate) const NOT_IN_PACK: &str = "not in the pack";
 
-/// The ten deal-sheet rows as `[item, value, source]`.
+/// The deal-sheet rows as `[item, value, source]`. A row whose value is not
+/// fully known is omitted, never shown as a sentinel.
 pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
-    vec![
+    let rows = vec![
         deal_row("Address, SPAN, town", deal_address(data), "VCGI"),
         deal_row("Owner, acreage", deal_owner(data), deal_owner_source(data)),
         deal_row(
@@ -988,7 +966,10 @@ pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
             deal_records(data),
             "records",
         ),
-    ]
+    ];
+    rows.into_iter()
+        .filter(|row| !row[1].contains(NOT_IN_PACK))
+        .collect()
 }
 
 fn deal_row(item: &str, value: impl Into<String>, source: &str) -> Vec<String> {
@@ -1834,7 +1815,6 @@ mod tests {
             "## Build",
             "## Flood",
             "## Sources",
-            "## Limits",
         ] {
             assert!(text.contains(section), "missing {section}");
         }
@@ -1887,9 +1867,7 @@ mod tests {
             "| For-sale listings | ZIP 05001 | 28 | up 16.67% | Oct 31, 2026 | Zillow |"
         ));
         assert!(market.contains("ZIP 05001, Rutland County. Market data retrieved 2026-12-02."));
-        assert!(market.contains(
-            "Not available for this market: median sale price, Zillow observed rent index (ZORI)."
-        ));
+        assert!(!market.contains("Not available for this market"));
         assert!(market.contains("Source: FRED and Zillow. Retrieved 2026-12-02."));
     }
 
@@ -1937,7 +1915,7 @@ mod tests {
         assert!(market.contains("$407,718.51"));
         assert!(market.contains("up 15.18%"));
         assert!(market.contains("Nov 25, 2026"));
-        assert!(market.contains("Not available for this market"));
+        assert!(!market.contains("Not available for this market"));
         for raw in [
             "MORTGAGE30US",
             "VTSTHPI",
@@ -2242,11 +2220,7 @@ mod tests {
         let mut empty = data();
         empty.rentals = None;
         let rows = deal_sheet_rows(&empty);
-        let row = rows
-            .iter()
-            .find(|row| row[0].starts_with("Rentals:"))
-            .expect("rental deal row");
-        assert_eq!(row[1], NOT_IN_PACK);
+        assert!(!rows.iter().any(|row| row[0].starts_with("Rentals:")));
     }
 
     #[test]
@@ -2565,28 +2539,17 @@ mod tests {
     }
 
     #[test]
-    fn the_deal_sheet_has_eleven_sourced_rows() {
+    fn the_deal_sheet_keeps_only_rows_with_known_values() {
         let rows = deal_sheet_rows(&data());
 
-        assert_eq!(rows.len(), 11);
         assert!(rows.iter().all(|row| row.len() == 3));
-        let sources: Vec<&str> = rows.iter().map(|row| row[2].as_str()).collect();
-        assert_eq!(
-            sources,
-            [
-                "VCGI",
-                "VCGI",
-                "VGSI",
-                "town grand list",
-                "town grand list",
-                "VCGI",
-                "FEMA",
-                "WWDocs",
-                "MLS CSV",
-                "rental CSV",
-                "records",
-            ]
+        assert!(
+            rows.iter().all(|row| !row[1].contains(NOT_IN_PACK)),
+            "a deal sheet row printed the sentinel"
         );
+        assert!(rows.iter().any(|row| row[0].starts_with("Address")));
+        assert!(!rows.iter().any(|row| row[0].starts_with("Assessed")));
+        assert!(!rows.iter().any(|row| row[0].starts_with("Permits")));
     }
 
     #[test]
@@ -2729,7 +2692,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_deal_sheet_fact_reads_not_in_the_pack() {
+    fn a_deal_sheet_with_no_known_value_is_omitted() {
         let mut empty = data();
         empty.parcel = None;
         empty.town = None;
@@ -2741,13 +2704,15 @@ mod tests {
         empty.records = None;
         empty.transfers.clear();
 
-        for row in deal_sheet_rows(&empty) {
-            assert_eq!(
-                row[1], NOT_IN_PACK,
-                "row {} filled a gap with {}",
-                row[0], row[1]
-            );
-        }
+        assert!(deal_sheet_rows(&empty).is_empty());
+        assert!(!markdown::render(&empty).contains("## Deal sheet"));
+        assert!(!html::render(&empty).contains("<h2>Deal sheet</h2>"));
+    }
+
+    #[test]
+    fn the_limits_heading_is_absent() {
+        assert!(!markdown::render(&data()).contains("## Limits"));
+        assert!(!html::render(&data()).contains("<h2>Limits</h2>"));
     }
 
     #[test]
@@ -2902,7 +2867,6 @@ mod tests {
             "### Pull these yourself",
             "## Market",
             "## Sources",
-            "## Limits",
         ] {
             assert!(markdown.contains(present), "missing {present}");
         }

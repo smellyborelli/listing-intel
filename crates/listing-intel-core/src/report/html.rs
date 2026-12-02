@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use crate::report::{
     ParcelLinks, RecordStatus, ReportData, WORKSHEET_DATE, deal_sheet_rows, existing_building,
-    market_area, market_county, market_date, market_gap_sentence, market_metric_label,
-    market_source, market_sources, market_value, market_yoy, money, money_float, trim_number,
+    market_area, market_county, market_date, market_metric_label, market_source, market_sources,
+    market_value, market_yoy, money, money_float, trim_number,
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
@@ -77,15 +77,18 @@ pub fn render(data: &ReportData) -> String {
     section_build(&mut out, data);
     section_flood(&mut out, data);
     section_sources(&mut out, data);
-    section_limits(&mut out);
 
     out.push_str("</body>\n</html>\n");
     out
 }
 
 fn section_deal_sheet(out: &mut String, data: &ReportData) {
+    let rows = deal_sheet_rows(data);
+    if rows.is_empty() {
+        return;
+    }
     out.push_str("<h2>Deal sheet</h2>\n");
-    table(out, &["Item", "Value", "Source"], deal_sheet_rows(data));
+    table(out, &["Item", "Value", "Source"], rows);
 }
 
 fn section_records(out: &mut String, data: &ReportData) {
@@ -1420,9 +1423,6 @@ fn section_market(out: &mut String, data: &ReportData) {
         ],
         rows,
     );
-    if let Some(sentence) = market_gap_sentence(&market.gaps) {
-        let _ = writeln!(out, "<p class=\"gap\">{}</p>", esc(&sentence));
-    }
     let sources = market_sources(&market.points, &market.gaps);
     let _ = writeln!(
         out,
@@ -1560,13 +1560,6 @@ fn section_sources(out: &mut String, data: &ReportData) {
         })
         .collect();
     table(out, &["Source", "Figure", "URL", "Retrieved"], rows);
-}
-
-fn section_limits(out: &mut String) {
-    out.push_str("<h2>Limits</h2>\n<ul>\n");
-    out.push_str("<li>This is not an appraisal. It is public-record research for planning.</li>\n");
-    out.push_str("<li>Figures are planning ranges, not bids, quotes, or guarantees.</li>\n");
-    out.push_str("</ul>\n");
 }
 
 fn cost_row(label: &str, low: i64, high: i64, retrieved_at: &str) -> Vec<String> {

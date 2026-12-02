@@ -164,6 +164,19 @@ Quote the record file when a town value comes from a saved document. Quote the
 listing when a spec comes from the listing page. If the listing page is not
 available, say so; do not invent price, beds, baths, or square footage.
 
+## Fact check
+
+Before the chat answer, check the pack:
+
+- Every figure in the chat traces to the pack or the listing page.
+- The deal sheet agrees with the assessor card and grand-list text.
+- Each town-text excerpt contains the matched owner or address line; drop
+  every excerpt that does not.
+- No section is a placeholder; a section with no data is absent.
+- The record count matches the deduped files.
+
+Missing stays missing; do not fill it.
+
 When the pack has no sold CSV or no active CSV, end the first output with:
 
 ```
