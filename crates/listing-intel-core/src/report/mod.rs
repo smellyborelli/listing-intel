@@ -1630,10 +1630,10 @@ fn existing_lot(data: &ReportData) -> Option<(f64, &'static str)> {
     if let Some(acres) = data.parcel.as_ref().and_then(|parcel| parcel.acres) {
         return Some((acres, "VCGI"));
     }
-    data.assessor
-        .as_ref()
-        .and_then(|card| card.acres)
-        .map(|acres| (acres, "VGSI"))
+    if let Some(acres) = data.assessor.as_ref().and_then(|card| card.acres) {
+        return Some((acres, "VGSI"));
+    }
+    data.requested_acres.map(|acres| (acres, "requested"))
 }
 
 fn existing_last_sale_price(data: &ReportData) -> Option<(f64, &'static str)> {
@@ -1666,14 +1666,23 @@ fn existing_assessed_per_sqft(
     data: &ReportData,
     living_area: f64,
 ) -> Option<(String, &'static str)> {
-    let card = data.assessor.as_ref()?;
-    let assessed = card.total_value.filter(|value| *value > 0).or_else(|| {
-        match (card.building_value, card.land_value) {
-            (Some(building), Some(land)) if building + land > 0 => Some(building + land),
-            _ => None,
-        }
-    })?;
-    Some((money_float(Some(assessed as f64 / living_area)), "VGSI"))
+    let (assessed, source) = if let Some(card) = &data.assessor {
+        let value = card.total_value.filter(|value| *value > 0).or_else(|| {
+            match (card.building_value, card.land_value) {
+                (Some(building), Some(land)) if building + land > 0 => Some(building + land),
+                _ => None,
+            }
+        })?;
+        (value, "VGSI")
+    } else {
+        (
+            data.records_facts
+                .as_ref()
+                .and_then(|facts| facts.assessed)?,
+            "records",
+        )
+    };
+    Some((money_float(Some(assessed as f64 / living_area)), source))
 }
 
 fn existing_assessed_split(data: &ReportData) -> Option<(String, &'static str)> {
@@ -1683,6 +1692,16 @@ fn existing_assessed_split(data: &ReportData) -> Option<(String, &'static str)> 
         && land > 0
     {
         return Some((format!("${} / ${}", money(building), money(land)), "town"));
+    }
+    if let Some(facts) = &data.records_facts
+        && let (Some(building), Some(land)) = (facts.building_value, facts.land_value)
+        && building > 0
+        && land > 0
+    {
+        return Some((
+            format!("${} / ${}", money(building), money(land)),
+            "records",
+        ));
     }
     let parcel = data.parcel.as_ref()?;
     match (parcel.improvement_value, parcel.land_value) {
