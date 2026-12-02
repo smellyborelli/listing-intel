@@ -7,12 +7,12 @@ use listing_intel_core::sources::{fema, fred, zillow};
 use listing_intel_core::{
     CERTIFICATE_OF_OCCUPANCY_FILE, CompsOptions, CsvSource, DEED_FILE, DeedReport, Error,
     HttpTransport, MarketReport, PERMITS_FILE, ParcelLinks, PermitQuery, PermitReport,
-    PermitStatus, RecordContext, RecordSources, RentalCsvSource, RentalsOptions, ReportData,
-    ReportGap, Result, SURVEY_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE, ZONING_FILE,
-    analyze, analyze_rentals, build_stack, canonical_zip_url, collect_town_text, default_cache_dir,
-    default_town_cache_dir, load_active, lookup_town, not_configured_gap, parse_assessor_card,
-    parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today, slug_from_address,
-    supplied_canonical, town_config, transfers_for_span, zip_from_address,
+    PermitStatus, RecordContext, RecordFacts, RecordSources, RentalCsvSource, RentalsOptions,
+    ReportData, ReportGap, Result, SURVEY_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE,
+    ZONING_FILE, analyze, analyze_rentals, build_stack, canonical_zip_url, collect_town_text,
+    default_cache_dir, default_town_cache_dir, load_active, lookup_town, not_configured_gap,
+    parse_assessor_card, parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today,
+    slug_from_address, supplied_canonical, town_config, transfers_for_span, zip_from_address,
 };
 
 use super::cards::WWDOCS_ORIGIN;
@@ -605,9 +605,10 @@ pub fn run(args: ReportArgs) -> Result<()> {
         requested_book: args.book.clone(),
         requested_page: args.page.clone(),
         requested_tax: args.tax,
-        records_facts: args.records_dir.as_deref().and_then(|dir| {
-            listing_intel_core::report::record_facts::collect_record_facts(dir, Some(&address))
-        }),
+        // The extracted text lives in the pack. `prepare_records` copied the
+        // files and wrote `<out>/records/<category>/text/`; the source folder
+        // the user passed has only the PDFs.
+        records_facts: pack_records_facts(&out, &address),
         flood,
         offline_notes,
         records,
@@ -794,6 +795,16 @@ fn zero_value_gap(vcgi_total: Option<i64>, town_assessed: Option<i64>) -> Option
             message: "The grand list shows 0 for land and improvements. Confirm the listed value with the town lister.".to_string(),
         }),
     }
+}
+
+/// The facts read from the saved records.
+///
+/// They come from the pack, never from the source folder: `prepare_records`
+/// copies the files into `<out>/records/` and writes the extracted text under
+/// `<out>/records/<category>/text/`, so the pack root is the only tree that
+/// carries both.
+fn pack_records_facts(out: &Path, address: &str) -> Option<RecordFacts> {
+    listing_intel_core::collect_record_facts(out, Some(address))
 }
 
 /// The paste path is reported by file name only; the full path would leak the
@@ -1008,5 +1019,119 @@ mod tests {
             "card.html"
         );
         assert_eq!(paste_name(Path::new("")), "paste");
+    }
+
+    const PACK_GRAND_LIST: &str = "\
+--- page 1 ---
+SAMPLE TOWN 2026 GRAND LIST
+----------------------------------------------------------------
+QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE | MUNICIPAL HOMESTEAD NONHOMESTEAD
+PO BOX 44 |
+|TOTAL REAL 250,000 250,000
+SAMPLE VT 05068-0044 |SPEC EXEMPTION 0
+TAX MAP: 02-2002 |
+PROP DESC: 101 1 FAMILY |
+911 ADDR: 4088 VT RT 14 |
+PARCEL ID: 2002/ SPAN: 999-999-10002 |
+HOUSESITE: 240,000 ACRES: 3.00 R1 NS |GRAND LIST 2,500.00 2,500.00
+";
+
+    const PACK_TAX_RATES: &str = "\
+FY2026 Tax Rates
+set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333
+";
+
+    #[test]
+    fn the_deal_sheet_reads_the_extracted_text_from_the_pack() {
+        let dir = std::env::temp_dir().join(format!(
+            "listing-intel-report-pack-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = dir.join("pack");
+        std::fs::create_dir_all(out.join("records/town/text")).unwrap();
+        std::fs::write(
+            out.join("records/town/text/grand-list.txt"),
+            PACK_GRAND_LIST,
+        )
+        .unwrap();
+        std::fs::write(out.join("records/town/text/tax-rates.txt"), PACK_TAX_RATES).unwrap();
+
+        // The source folder carries the saved PDFs only; the extracted text is
+        // written into the pack.
+        let saved = dir.join("saved");
+        std::fs::create_dir_all(saved.join("town")).unwrap();
+        std::fs::write(
+            saved.join("town/grand-list.pdf"),
+            b"%PDF synthetic grand list",
+        )
+        .unwrap();
+        std::fs::write(
+            saved.join("town/tax-rates.pdf"),
+            b"%PDF synthetic tax rates",
+        )
+        .unwrap();
+
+        run(ReportArgs {
+            address: "4088 VT RT 14, Millbrook, VT 05068".to_string(),
+            town: None,
+            zip: None,
+            csv: None,
+            active_csv: None,
+            rentals_csv: None,
+            subject_sqft: None,
+            sqft: None,
+            list_price: None,
+            year: None,
+            beds: None,
+            baths: None,
+            span: None,
+            owner: None,
+            acres: None,
+            assessed: None,
+            building_value: None,
+            land_value: None,
+            last_sale_date: None,
+            last_sale_price: None,
+            book: None,
+            page: None,
+            tax: None,
+            tier: None,
+            ptt_year: None,
+            assessor_paste: None,
+            permits_paste: None,
+            deed_paste: None,
+            assessor_pdf: None,
+            permits_pdf: None,
+            plans_dir: None,
+            deed_pdf: None,
+            records_dir: Some(saved),
+            no_ocr: true,
+            no_town: true,
+            out: Some(out.clone()),
+            desktop: false,
+            json: false,
+            offline: true,
+        })
+        .expect("report");
+
+        let markdown = std::fs::read_to_string(out.join("report.md")).expect("markdown");
+        assert!(
+            markdown.contains("current $250,000"),
+            "deal sheet misses the assessed value: {markdown}"
+        );
+        assert!(
+            markdown.contains("FY2026 resident estimate $4,343 at rate 1.7372"),
+            "deal sheet misses the annual tax: {markdown}"
+        );
+
+        let data: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("data.json")).unwrap())
+                .expect("data json");
+        assert_eq!(data["records_facts"]["assessed"].as_i64(), Some(250_000));
+        assert_eq!(data["records_facts"]["tax"].as_f64(), Some(4_343.0));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
