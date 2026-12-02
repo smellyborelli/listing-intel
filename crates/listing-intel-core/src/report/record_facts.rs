@@ -494,12 +494,8 @@ pub fn parse_tax_rate_text(text: &str) -> Option<ParsedRate> {
     let mut nonresident = None;
     let mut generic = None;
 
-    for line in &lines {
+    for (index, line) in lines.iter().enumerate() {
         let lower = line.to_ascii_lowercase();
-        let numbers = rate_numbers(line);
-        let Some(first) = numbers.first().copied() else {
-            continue;
-        };
         let has_nonresident = NONRESIDENT_LABELS.iter().any(|label| lower.contains(label));
         let mut resident_text = lower.clone();
         for label in NONRESIDENT_LABELS {
@@ -507,6 +503,31 @@ pub fn parse_tax_rate_text(text: &str) -> Option<ParsedRate> {
         }
         let has_resident =
             resident_text.contains("resident") || resident_text.contains("homestead");
+        if !(has_nonresident
+            || has_resident
+            || lower.contains("total") && lower.contains("rate")
+            || lower.contains("tax rate"))
+        {
+            continue;
+        }
+        let mut numbers = rate_numbers(line);
+        // A minutes sentence can wrap before its number, so a labelled line
+        // takes the missing rate from the next one or two lines.
+        let needed = match (has_nonresident, has_resident) {
+            (true, true) => 2,
+            (true, false) | (false, true) => 1,
+            (false, false) => 0,
+        };
+        if numbers.len() < needed {
+            numbers.extend(lookahead_rate_numbers(
+                &lines,
+                index + 1,
+                needed - numbers.len(),
+            ));
+        }
+        let Some(first) = numbers.first().copied() else {
+            continue;
+        };
         if has_nonresident && has_resident {
             // One sentence carries both labels, so the first rate is the
             // resident rate and the second is the non-resident rate.
@@ -658,13 +679,20 @@ fn group_score(
     score
 }
 
-/// The owner line nearest above the SPAN line. That is the current parcel's
-/// owner; the previous parcel's owner is outside the window.
+/// The owner line nearest above the SPAN line.
+///
+/// A two-line owner is one name split across lines, so the run of consecutive
+/// name-like lines wins from its first line: the trailing fragment alone must
+/// not replace the name above it.
 fn owner_before(group: &[String], span_index: usize) -> Option<String> {
-    group[..=span_index]
+    let nearest = group[..=span_index]
         .iter()
-        .rev()
-        .find_map(|line| owner_candidate(line))
+        .rposition(|line| owner_candidate(line).is_some())?;
+    let mut first = nearest;
+    while first > 0 && owner_candidate(&group[first - 1]).is_some() {
+        first -= 1;
+    }
+    owner_candidate(&group[first])
 }
 
 fn owner_candidate(line: &str) -> Option<String> {
@@ -1001,6 +1029,21 @@ fn rate_numbers(line: &str) -> Vec<f64> {
         .into_iter()
         .filter(|value| (0.01..=20.0).contains(value))
         .collect()
+}
+
+/// The first `limit` rate numbers on the next two lines. A minutes sentence
+/// can put the label on one line and its rate on the next.
+fn lookahead_rate_numbers(lines: &[String], from: usize, limit: usize) -> Vec<f64> {
+    let mut values = Vec::new();
+    for line in lines.iter().skip(from).take(2) {
+        for value in rate_numbers(line) {
+            values.push(value);
+            if values.len() == limit {
+                return values;
+            }
+        }
+    }
+    values
 }
 
 fn find_fy(lines: &[String]) -> Option<i32> {
@@ -1438,10 +1481,51 @@ set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333\
         )
         .expect("grand list facts");
 
-        // The nearest owner line of the subject block, not the parcel above.
-        assert_eq!(facts.owner.as_deref(), Some("QUARRY LUCINDA MILNE"));
+        // The first line of the owner run, not the parcel above.
+        assert_eq!(facts.owner.as_deref(), Some("QUARRY LILLA M NORTHGATE"));
         assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
         assert_eq!(facts.assessed, Some(269_600));
+    }
+
+    #[test]
+    fn a_wrapped_rate_sentence_keeps_the_nonresident_rate() {
+        let text = "\
+FY2026 Tax Rates
+New Tax Rate: a motion to set the homestead tax rates at $1.7372 and the non-resident tax rate at
+$1.9333 and a second followed.
+";
+
+        let rate = parse_tax_rate_text(text).expect("rate");
+
+        assert_eq!(rate.rate, Some(1.7372));
+        assert_eq!(rate.nonresident, Some(1.9333));
+        assert_eq!(rate.class, "resident");
+    }
+
+    #[test]
+    fn a_two_line_owner_keeps_the_first_line() {
+        let text = "\
+----------------------------------------------------------------
+QUARRY, LILLA M, NORTHGATE & STORM | MUNICIPAL HOMESTEAD NONHOMESTEAD
+LUCINDA MILNE |LAND 86,000
+4088 VT RT 14
+TOTAL REAL 269,600
+SAMPLE VT 05068
+LOCA: 02-2002
+PROP DESC: 101 1 FAMILY
+PARCEL ID: 2002/ SPAN: 999-999-10002
+HOUSESITE: 240,000 ACRES: 3.00
+----------------------------------------------------------------
+";
+
+        let facts =
+            parse_grand_list_text(text, Some("4088 VT Route 14"), None, None).expect("facts");
+
+        assert_eq!(
+            facts.owner.as_deref(),
+            Some("QUARRY, LILLA M, NORTHGATE & STORM")
+        );
+        assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
     }
 
     #[test]
