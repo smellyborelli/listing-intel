@@ -995,6 +995,12 @@ fn section_comps(out: &mut String, data: &ReportData) {
                     source,
                     date,
                 ),
+                stat_row(
+                    "Median sold/list",
+                    ratio(stats.median_list_to_sale_ratio),
+                    source,
+                    date,
+                ),
             ];
             table(out, &["Figure", "Value", "Source", "Retrieved"], &stat_rows);
 
@@ -1054,6 +1060,7 @@ fn section_comps(out: &mut String, data: &ReportData) {
                                 .lot_acres
                                 .map(trim_number)
                                 .unwrap_or_else(|| "not reported".to_string()),
+                            text(comp.comp.property_type.as_deref()),
                             source.to_string(),
                             date.to_string(),
                         ]
@@ -1074,6 +1081,7 @@ fn section_comps(out: &mut String, data: &ReportData) {
                         "Sold/list",
                         "Year",
                         "Lot",
+                        "Type",
                         "Source",
                         "Retrieved",
                     ],
@@ -1105,8 +1113,16 @@ fn section_comps(out: &mut String, data: &ReportData) {
         None => out.push_str("No comps were read. See the gaps below.\n\n"),
     }
     gaps_for(out, data, "Comps");
-    out.push_str(FULL_CMA);
+    if data.comps.is_some() && data.active_comps.is_some() {
+        out.push_str(CMA_REVIEW);
+    } else {
+        out.push_str(FULL_CMA);
+    }
 }
+
+/// What to review once both exports are in.
+const CMA_REVIEW: &str = "### CMA review\n\
+The sold and active data are in. The range is size-only; review condition, view, water, lot, and time, and compare the active list prices before setting a price.\n\n";
 
 /// The prompt for everything the public record cannot supply.
 const FULL_CMA: &str = "### Full CMA\n\
@@ -1562,6 +1578,12 @@ fn stat_row(label: &str, value: String, source: &str, date: &str) -> Vec<String>
 fn number(value: Option<f64>) -> String {
     value
         .map(trim_number)
+        .unwrap_or_else(|| "not reported".to_string())
+}
+
+fn ratio(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.2}"))
         .unwrap_or_else(|| "not reported".to_string())
 }
 

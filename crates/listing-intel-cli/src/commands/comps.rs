@@ -167,7 +167,7 @@ fn print_stats(stats: &CompsStats) {
     println!("  Median DOM: {}", number_option(stats.median_dom));
     println!(
         "  Median list-to-sale: {}",
-        number_option(stats.median_list_to_sale_ratio)
+        ratio_option(stats.median_list_to_sale_ratio)
     );
     if let Some(label) = &stats.size_adjustment_label {
         println!(
@@ -262,6 +262,12 @@ fn number_option(value: Option<f64>) -> String {
     value.map(fmt_number).unwrap_or_else(|| "n/a".to_string())
 }
 
+fn ratio_option(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.2}"))
+        .unwrap_or_else(|| "n/a".to_string())
+}
+
 fn fmt_number(value: f64) -> String {
     if (value - value.round()).abs() < 0.005 {
         format!("{}", value.round() as i64)
@@ -274,4 +280,16 @@ fn sqft(value: Option<f64>) -> String {
     value
         .map(|value| with_commas(value.round() as i64))
         .unwrap_or_else(|| "-".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_median_list_to_sale_ratio_has_two_decimals() {
+        assert_eq!(ratio_option(Some(1.01)), "1.01");
+        assert_eq!(ratio_option(Some(0.98)), "0.98");
+        assert_eq!(ratio_option(None), "n/a");
+    }
 }

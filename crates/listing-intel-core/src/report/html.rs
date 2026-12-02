@@ -1067,6 +1067,12 @@ fn section_comps(out: &mut String, data: &ReportData) {
                     source.to_string(),
                     date.to_string(),
                 ],
+                vec![
+                    "Median sold/list".to_string(),
+                    ratio(stats.median_list_to_sale_ratio),
+                    source.to_string(),
+                    date.to_string(),
+                ],
             ];
             table(out, &["Figure", "Value", "Source", "Retrieved"], stat_rows);
 
@@ -1126,6 +1132,7 @@ fn section_comps(out: &mut String, data: &ReportData) {
                                 .lot_acres
                                 .map(trim_number)
                                 .unwrap_or_else(|| "not reported".to_string()),
+                            text(comp.comp.property_type.as_deref()),
                             source.to_string(),
                             date.to_string(),
                         ]
@@ -1146,6 +1153,7 @@ fn section_comps(out: &mut String, data: &ReportData) {
                         "Sold/list",
                         "Year",
                         "Lot",
+                        "Type",
                         "Source",
                         "Retrieved",
                     ],
@@ -1174,8 +1182,15 @@ fn section_comps(out: &mut String, data: &ReportData) {
         None => out.push_str("<p>No comps were read. See the gaps below.</p>\n"),
     }
     gaps_for(out, data, "Comps");
-    out.push_str(FULL_CMA_HTML);
+    if data.comps.is_some() && data.active_comps.is_some() {
+        out.push_str(CMA_REVIEW_HTML);
+    } else {
+        out.push_str(FULL_CMA_HTML);
+    }
 }
+
+const CMA_REVIEW_HTML: &str = "<h3>CMA review</h3>\n\
+<p>The sold and active data are in. The range is size-only; review condition, view, water, lot, and time, and compare the active list prices before setting a price.</p>\n";
 
 const FULL_CMA_HTML: &str = "<h3>Full CMA</h3>\n\
 <p>The public record is not a CMA. To complete one, provide:</p>\n\
@@ -1620,6 +1635,12 @@ fn cost_row(label: &str, low: i64, high: i64, retrieved_at: &str) -> Vec<String>
 fn number(value: Option<f64>) -> String {
     value
         .map(trim_number)
+        .unwrap_or_else(|| "not reported".to_string())
+}
+
+fn ratio(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.2}"))
         .unwrap_or_else(|| "not reported".to_string())
 }
 

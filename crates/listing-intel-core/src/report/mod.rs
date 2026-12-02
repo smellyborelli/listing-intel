@@ -1409,13 +1409,13 @@ mod tests {
         let text = markdown::render(&data());
 
         assert!(text.contains(
-            "| Address | Close date | Price | $/sqft | Beds | Baths | Sqft | DOM | List price | Sold/list | Year | Lot |"
+            "| Address | Close date | Price | $/sqft | Beds | Baths | Sqft | DOM | List price | Sold/list | Year | Lot | Type |"
         ));
-        assert!(text.contains("| List price | Sold/list | Year | Lot |"));
+        assert!(text.contains("| Year | Lot | Type |"));
     }
 
     #[test]
-    fn the_size_adjusted_range_and_full_cma_render() {
+    fn the_size_adjusted_range_and_cma_review_render() {
         let mut data = data();
         data.comps = Some(
             crate::comps::analyze(
@@ -1435,7 +1435,49 @@ mod tests {
 
         assert!(text.contains("Suggested range (size-only):"));
         assert!(text.contains("the agent must review"));
+        assert!(text.contains("### CMA review"));
+        assert!(!text.contains("### Full CMA"));
+    }
+
+    #[test]
+    fn the_full_cma_renders_when_the_active_export_is_missing() {
+        let mut data = data();
+        data.active_comps = None;
+
+        let text = markdown::render(&data);
+
         assert!(text.contains("### Full CMA"));
+        assert!(!text.contains("### CMA review"));
+    }
+
+    #[test]
+    fn the_sold_table_and_stats_include_type_and_the_sold_list_ratio() {
+        let mut data = data();
+        data.comps = Some(
+            crate::comps::analyze(
+                &CsvSource::new(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../fixtures/comps/prime-sold.csv"),
+                ),
+                &CompsOptions {
+                    as_of: Some("2026-11-30".to_string()),
+                    ..CompsOptions::default()
+                },
+            )
+            .expect("prime sold comps"),
+        );
+
+        let text = markdown::render(&data);
+
+        assert!(text.contains("| Year | Lot | Type |"));
+        assert!(text.contains("| Type | Source | Retrieved |"));
+        assert!(text.contains("| Single Family |"));
+        assert!(text.contains("| Median sold/list | 1.00 |"));
+
+        let html = html::render(&data);
+        assert!(html.contains("<th>Type</th>"));
+        assert!(html.contains("<td>Single Family</td>"));
+        assert!(html.contains("<td>Median sold/list</td><td>1.00</td>"));
     }
 
     #[test]
