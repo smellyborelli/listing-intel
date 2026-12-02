@@ -4,8 +4,9 @@ use std::fmt::Write as _;
 
 use crate::offline::Bucket;
 use crate::report::{
-    ParcelLinks, RecordCategory, ReportData, WORKSHEET_DATE, deal_sheet_rows, money, money_float,
-    trim_number,
+    ParcelLinks, RecordCategory, ReportData, WORKSHEET_DATE, deal_sheet_rows, market_area,
+    market_county, market_date, market_gap_sentence, market_metric_label, market_source,
+    market_sources, market_value, market_yoy, money, money_float, trim_number,
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
@@ -1393,50 +1394,68 @@ fn section_market(out: &mut String, data: &ReportData) {
     out.push_str("<h2>Market</h2>\n");
     match &data.market {
         Some(market) => {
-            let _ = writeln!(out, "<p>ZIP {}.</p>", esc(&market.zip));
             if market.points.is_empty() {
+                let _ = writeln!(out, "<p>ZIP {}.</p>", esc(&market.zip));
                 out.push_str("<p>No market points were returned.</p>\n");
+                if let Some(sentence) = market_gap_sentence(&market.gaps) {
+                    let _ = writeln!(out, "<p class=\"gap\">{}</p>", esc(&sentence));
+                }
             } else {
+                let retrieved = market.points[0].retrieved_at.as_str();
+                match market_county(&market.points) {
+                    Some(county) => {
+                        let _ = writeln!(
+                            out,
+                            "<p>ZIP {}, {}. Market data retrieved {}.</p>",
+                            esc(&market.zip),
+                            esc(&county),
+                            esc(retrieved)
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(
+                            out,
+                            "<p>ZIP {}. Market data retrieved {}.</p>",
+                            esc(&market.zip),
+                            esc(retrieved)
+                        );
+                    }
+                }
                 let rows = market
                     .points
                     .iter()
                     .map(|point| {
                         vec![
-                            point.source.clone(),
-                            point.metric.clone(),
-                            point.geo.clone(),
-                            point.date.clone(),
-                            trim_number(point.value),
-                            point
-                                .yoy_pct
-                                .map(|value| format!("{value:+.2}%"))
-                                .unwrap_or_else(|| "not reported".to_string()),
-                            point.retrieved_at.clone(),
+                            market_metric_label(&point.metric, &point.geo),
+                            market_area(&point.metric, &point.geo),
+                            market_value(&point.metric, point.value),
+                            market_yoy(point.yoy_pct),
+                            market_date(&point.date),
+                            market_source(&point.source).to_string(),
                         ]
                     })
                     .collect();
                 table(
                     out,
                     &[
-                        "Source",
                         "Metric",
-                        "Geo",
-                        "Date",
+                        "Area",
                         "Value",
                         "Year over year",
-                        "Retrieved",
+                        "As of",
+                        "Source",
                     ],
                     rows,
                 );
-            }
-            for gap in &market.gaps {
+                if let Some(sentence) = market_gap_sentence(&market.gaps) {
+                    let _ = writeln!(out, "<p class=\"gap\">{}</p>", esc(&sentence));
+                }
+                let sources = market_sources(&market.points, &market.gaps);
                 let _ = writeln!(
                     out,
-                    "<p class=\"gap\">{} {} {}: {}</p>",
-                    esc(&gap.source),
-                    esc(&gap.metric),
-                    esc(&gap.geo),
-                    esc(&gap.message)
+                    "<p>Source: {}. Retrieved {}.</p>",
+                    esc(&sources),
+                    esc(retrieved)
                 );
             }
         }

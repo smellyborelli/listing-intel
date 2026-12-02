@@ -4,7 +4,9 @@ use std::fmt::Write as _;
 
 use crate::offline::Bucket;
 use crate::report::{
-    ParcelLinks, RecordCategory, ReportData, deal_sheet_rows, money, money_float, trim_number,
+    ParcelLinks, RecordCategory, ReportData, deal_sheet_rows, market_area, market_county,
+    market_date, market_gap_sentence, market_metric_label, market_source, market_sources,
+    market_value, market_yoy, money, money_float, trim_number,
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
@@ -1329,51 +1331,65 @@ fn section_market(out: &mut String, data: &ReportData) {
     out.push_str("## Market\n\n");
     match &data.market {
         Some(market) => {
-            let _ = writeln!(out, "ZIP {}.", market.zip);
-            out.push('\n');
             if market.points.is_empty() {
+                let _ = writeln!(out, "ZIP {}.", market.zip);
+                out.push('\n');
                 out.push_str("No market points were returned.\n\n");
+                if let Some(sentence) = market_gap_sentence(&market.gaps) {
+                    let _ = writeln!(out, "{sentence}");
+                    out.push('\n');
+                }
             } else {
+                let retrieved = market.points[0].retrieved_at.as_str();
+                match market_county(&market.points) {
+                    Some(county) => {
+                        let _ = writeln!(
+                            out,
+                            "ZIP {}, {}. Market data retrieved {}.",
+                            market.zip, county, retrieved
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(
+                            out,
+                            "ZIP {}. Market data retrieved {}.",
+                            market.zip, retrieved
+                        );
+                    }
+                }
+                out.push('\n');
                 let rows: Vec<Vec<String>> = market
                     .points
                     .iter()
                     .map(|point| {
                         vec![
-                            point.source.clone(),
-                            point.metric.clone(),
-                            point.geo.clone(),
-                            point.date.clone(),
-                            trim_number(point.value),
-                            point
-                                .yoy_pct
-                                .map(|value| format!("{value:+.2}%"))
-                                .unwrap_or_else(|| "not reported".to_string()),
-                            point.retrieved_at.clone(),
+                            market_metric_label(&point.metric, &point.geo),
+                            market_area(&point.metric, &point.geo),
+                            market_value(&point.metric, point.value),
+                            market_yoy(point.yoy_pct),
+                            market_date(&point.date),
+                            market_source(&point.source).to_string(),
                         ]
                     })
                     .collect();
                 table(
                     out,
                     &[
-                        "Source",
                         "Metric",
-                        "Geo",
-                        "Date",
+                        "Area",
                         "Value",
                         "Year over year",
-                        "Retrieved",
+                        "As of",
+                        "Source",
                     ],
                     &rows,
                 );
-            }
-            for gap in &market.gaps {
-                let _ = writeln!(
-                    out,
-                    "- {} {} {}: {}",
-                    gap.source, gap.metric, gap.geo, gap.message
-                );
-            }
-            if !market.gaps.is_empty() {
+                if let Some(sentence) = market_gap_sentence(&market.gaps) {
+                    let _ = writeln!(out, "{sentence}");
+                    out.push('\n');
+                }
+                let sources = market_sources(&market.points, &market.gaps);
+                let _ = writeln!(out, "Source: {sources}. Retrieved {retrieved}.");
                 out.push('\n');
             }
         }

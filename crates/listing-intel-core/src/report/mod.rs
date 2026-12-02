@@ -24,6 +24,7 @@ pub use town_text::{TOWN_TEXT_DIR, TownText, collect_town_text};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::build::BuildStack;
@@ -37,7 +38,7 @@ use crate::town::TownRecord;
 use crate::town::assessor::AssessorCard;
 use crate::town::deed::DeedReport;
 use crate::town::permits::PermitReport;
-use crate::types::{MarketReport, Parcel, Transfer};
+use crate::types::{MarketGap, MarketPoint, MarketReport, Parcel, Transfer};
 
 /// The date the local build-cost worksheet figures were read.
 pub const WORKSHEET_DATE: &str = "2026-10-02";
@@ -731,11 +732,168 @@ pub fn slug_from_address(address: &str) -> String {
     }
 }
 
-fn market_source(source: &str) -> &str {
+pub(crate) fn market_source(source: &str) -> &str {
     match source {
         "fred" => "FRED",
         "zillow" => "Zillow",
         other => other,
+    }
+}
+
+/// The county name inside a FRED county geo, e.g. `Rutland County` from
+/// `Rutland County, VT`.
+fn market_county_name(geo: &str) -> &str {
+    geo.split(',').next().unwrap_or(geo).trim()
+}
+
+/// The plain-language label for a market metric. Unknown metrics keep their
+/// raw name.
+pub(crate) fn market_metric_label(metric: &str, geo: &str) -> String {
+    match metric {
+        "MORTGAGE30US" => "30-year fixed mortgage rate".to_string(),
+        "VTSTHPI" => "Vermont house price index".to_string(),
+        "ZHVI" => "Zillow home value index (ZHVI)".to_string(),
+        "for_sale_inventory" => "For-sale listings".to_string(),
+        "median_sale_price" => "Median sale price".to_string(),
+        "ZORI" => "Zillow observed rent index (ZORI)".to_string(),
+        other if other.starts_with("ATNHPIUS") => {
+            format!("{} house price index", market_county_name(geo))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The area a market point describes: a country code, a state name, a ZIP, or
+/// a county name.
+pub(crate) fn market_area(metric: &str, geo: &str) -> String {
+    if metric.starts_with("ATNHPIUS") {
+        return market_county_name(geo).to_string();
+    }
+    match geo {
+        "US" => "US".to_string(),
+        "VT" => "Vermont".to_string(),
+        value if value.len() == 5 && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+            format!("ZIP {value}")
+        }
+        value => value.to_string(),
+    }
+}
+
+enum MarketUnit {
+    Percent,
+    Index,
+    Currency,
+    Count,
+    Raw,
+}
+
+fn market_unit(metric: &str) -> MarketUnit {
+    match metric {
+        "MORTGAGE30US" => MarketUnit::Percent,
+        "VTSTHPI" => MarketUnit::Index,
+        "ZHVI" | "median_sale_price" | "ZORI" => MarketUnit::Currency,
+        "for_sale_inventory" => MarketUnit::Count,
+        other if other.starts_with("ATNHPIUS") => MarketUnit::Index,
+        _ => MarketUnit::Raw,
+    }
+}
+
+/// A market value in the unit its metric reports.
+pub(crate) fn market_value(metric: &str, value: f64) -> String {
+    match market_unit(metric) {
+        MarketUnit::Currency => {
+            let cents = (value * 100.0).round() as i64;
+            let whole = cents / 100;
+            let fraction = (cents % 100).abs();
+            if cents < 0 {
+                format!("-${}.{fraction:02}", money(whole.abs()))
+            } else {
+                format!("${}.{fraction:02}", money(whole))
+            }
+        }
+        MarketUnit::Percent => format!("{value:.2}%"),
+        MarketUnit::Index => format!("{value:.2}"),
+        MarketUnit::Count => format!("{value:.0}"),
+        MarketUnit::Raw => trim_number(value),
+    }
+}
+
+/// The year-over-year direction and size in plain words.
+pub(crate) fn market_yoy(yoy: Option<f64>) -> String {
+    match yoy {
+        None => "not reported".to_string(),
+        Some(value) if value.abs() < 0.005 => "flat".to_string(),
+        Some(value) if value > 0.0 => format!("up {value:.2}%"),
+        Some(value) => format!("down {:.2}%", value.abs()),
+    }
+}
+
+/// A source date as `Nov 25, 2026`; an unreadable date stays as written.
+pub(crate) fn market_date(date: &str) -> String {
+    match NaiveDate::parse_from_str(date, "%Y-%m-%d") {
+        Ok(parsed) => format!(
+            "{} {}, {}",
+            parsed.format("%b"),
+            parsed.day(),
+            parsed.year()
+        ),
+        Err(_) => date.to_string(),
+    }
+}
+
+/// The county named by the `ATNHPIUS` point, when one is present.
+pub(crate) fn market_county(points: &[MarketPoint]) -> Option<String> {
+    points
+        .iter()
+        .find(|point| point.metric.starts_with("ATNHPIUS"))
+        .map(|point| market_county_name(&point.geo).to_string())
+        .filter(|county| !county.is_empty())
+}
+
+/// One sentence naming every metric the market did not report.
+pub(crate) fn market_gap_sentence(gaps: &[MarketGap]) -> Option<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for gap in gaps {
+        let label = match gap.metric.as_str() {
+            // Mid-sentence, a common-noun label starts lowercase.
+            "median_sale_price" => "median sale price".to_string(),
+            "for_sale_inventory" => "for-sale listings".to_string(),
+            _ => market_metric_label(&gap.metric, &gap.geo),
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    if labels.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Not available for this market: {}.",
+        labels.join(", ")
+    ))
+}
+
+/// The human source names behind the points and gaps, joined for prose.
+pub(crate) fn market_sources(points: &[MarketPoint], gaps: &[MarketGap]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for source in points
+        .iter()
+        .map(|point| point.source.as_str())
+        .chain(gaps.iter().map(|gap| gap.source.as_str()))
+    {
+        let label = market_source(source);
+        if !names.contains(&label) {
+            names.push(label);
+        }
+    }
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first, second] => format!("{first} and {second}"),
+        many => {
+            let (last, rest) = many.split_last().expect("many names");
+            format!("{}, and {last}", rest.join(", "))
+        }
     }
 }
 
@@ -1160,6 +1318,75 @@ mod tests {
         }
     }
 
+    fn human_market_point(
+        source: &str,
+        metric: &str,
+        geo: &str,
+        date: &str,
+        value: f64,
+        yoy_pct: f64,
+    ) -> MarketPoint {
+        MarketPoint {
+            source: source.to_string(),
+            metric: metric.to_string(),
+            geo: geo.to_string(),
+            date: date.to_string(),
+            value,
+            yoy_pct: Some(yoy_pct),
+            source_url: format!("https://example.test/{metric}"),
+            retrieved_at: "2026-12-02".to_string(),
+            vintage: None,
+        }
+    }
+
+    fn human_market() -> MarketReport {
+        MarketReport {
+            zip: "05001".to_string(),
+            points: vec![
+                human_market_point("fred", "MORTGAGE30US", "US", "2026-11-25", 7.21, 15.18),
+                human_market_point("fred", "VTSTHPI", "VT", "2026-07-01", 889.49, 2.80),
+                human_market_point(
+                    "fred",
+                    "ATNHPIUS50021A",
+                    "Rutland County, VT",
+                    "2025-01-01",
+                    266.91,
+                    0.02,
+                ),
+                human_market_point("zillow", "ZHVI", "05001", "2026-10-31", 407_718.51, 4.80),
+                human_market_point(
+                    "zillow",
+                    "for_sale_inventory",
+                    "05001",
+                    "2026-10-31",
+                    28.0,
+                    16.67,
+                ),
+            ],
+            gaps: vec![
+                MarketGap {
+                    source: "zillow".to_string(),
+                    metric: "median_sale_price".to_string(),
+                    geo: "05001".to_string(),
+                    message: "no median_sale_price row for ZIP 05001".to_string(),
+                },
+                MarketGap {
+                    source: "zillow".to_string(),
+                    metric: "ZORI".to_string(),
+                    geo: "05001".to_string(),
+                    message: "no ZORI row for ZIP 05001".to_string(),
+                },
+            ],
+        }
+    }
+
+    fn human_market_data() -> ReportData {
+        let mut data = data();
+        data.zip = Some("05001".to_string());
+        data.market = Some(human_market());
+        data
+    }
+
     fn comps() -> CompsReport {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/comps/sample.csv");
@@ -1365,7 +1592,7 @@ mod tests {
         assert!(text.contains("## Subject"));
         assert!(text.contains("999-999-10001"));
         assert!(text.contains("$173,000"));
-        assert!(text.contains("551250"));
+        assert!(text.contains("$551,250.00"));
         assert!(text.contains("Zone X"));
         for section in [
             "## Sale history",
@@ -1380,6 +1607,193 @@ mod tests {
         ] {
             assert!(text.contains(section), "missing {section}");
         }
+    }
+
+    fn markdown_market_section(text: &str) -> &str {
+        let start = text.find("## Market").expect("market section");
+        let after = start + "## Market".len();
+        let end = text[after..]
+            .find("\n## ")
+            .map(|offset| after + offset)
+            .unwrap_or(text.len());
+        &text[start..end]
+    }
+
+    fn html_market_section(text: &str) -> &str {
+        const HEAD: &str = "<h2>Market</h2>";
+        let start = text.find(HEAD).expect("market section");
+        let after = start + HEAD.len();
+        let end = text[after..]
+            .find("<h2>")
+            .map(|offset| after + offset)
+            .unwrap_or(text.len());
+        &text[start..end]
+    }
+
+    #[test]
+    fn the_market_section_reads_as_human_prose() {
+        let text = markdown::render(&human_market_data());
+        let market = markdown_market_section(&text);
+
+        for label in [
+            "30-year fixed mortgage rate",
+            "Vermont house price index",
+            "Rutland County house price index",
+            "Zillow home value index (ZHVI)",
+            "For-sale listings",
+        ] {
+            assert!(market.contains(label), "missing {label}");
+        }
+        assert!(
+            market.contains("| Metric | Area | Value | Year over year | As of | Source |"),
+            "missing human table header"
+        );
+        assert!(market.contains(
+            "| 30-year fixed mortgage rate | US | 7.21% | up 15.18% | Nov 25, 2026 | FRED |"
+        ));
+        assert!(market.contains("$407,718.51"));
+        assert!(market.contains(
+            "| For-sale listings | ZIP 05001 | 28 | up 16.67% | Oct 31, 2026 | Zillow |"
+        ));
+        assert!(market.contains("ZIP 05001, Rutland County. Market data retrieved 2026-12-02."));
+        assert!(market.contains(
+            "Not available for this market: median sale price, Zillow observed rent index (ZORI)."
+        ));
+        assert!(market.contains("Source: FRED and Zillow. Retrieved 2026-12-02."));
+    }
+
+    #[test]
+    fn the_market_section_hides_raw_codes_and_sources() {
+        let text = markdown::render(&human_market_data());
+        let market = markdown_market_section(&text);
+
+        for raw in [
+            "MORTGAGE30US",
+            "VTSTHPI",
+            "ATNHPIUS",
+            "for_sale_inventory",
+            "zillow",
+            "fred",
+        ] {
+            assert!(
+                !market.contains(raw),
+                "raw {raw} leaked into the Market section"
+            );
+        }
+        assert!(
+            !market.contains("| ZHVI |"),
+            "raw ZHVI leaked into the table"
+        );
+        assert!(market.contains("Zillow home value index (ZHVI)"));
+    }
+
+    #[test]
+    fn the_html_market_section_reads_as_human_prose() {
+        let text = html::render(&human_market_data());
+        let market = html_market_section(&text);
+
+        for label in [
+            "30-year fixed mortgage rate",
+            "Vermont house price index",
+            "Rutland County house price index",
+            "Zillow home value index (ZHVI)",
+            "For-sale listings",
+        ] {
+            assert!(market.contains(label), "missing {label}");
+        }
+        assert!(market.contains("<th>Metric</th>"));
+        assert!(market.contains("<th>As of</th>"));
+        assert!(market.contains("$407,718.51"));
+        assert!(market.contains("up 15.18%"));
+        assert!(market.contains("Nov 25, 2026"));
+        assert!(market.contains("Not available for this market"));
+        for raw in [
+            "MORTGAGE30US",
+            "VTSTHPI",
+            "ATNHPIUS",
+            "for_sale_inventory",
+            "zillow",
+            "fred",
+        ] {
+            assert!(
+                !market.contains(raw),
+                "raw {raw} leaked into the HTML Market section"
+            );
+        }
+        assert!(
+            !market.contains("<td>ZHVI</td>"),
+            "raw ZHVI leaked into the table"
+        );
+    }
+
+    #[test]
+    fn a_market_without_a_county_point_omits_the_county_phrase() {
+        let mut market = human_market();
+        market
+            .points
+            .retain(|point| !point.metric.starts_with("ATNHPIUS"));
+        let mut data = human_market_data();
+        data.market = Some(market);
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("ZIP 05001. Market data retrieved 2026-12-02."));
+        assert!(!markdown_market_section(&markdown).contains("Rutland County"));
+        assert!(html.contains("ZIP 05001. Market data retrieved 2026-12-02."));
+        assert!(!html_market_section(&html).contains("Rutland County"));
+    }
+
+    #[test]
+    fn an_unknown_market_metric_keeps_its_raw_label() {
+        let mut market = human_market();
+        market.points.push(human_market_point(
+            "fred",
+            "CUSTOM_INDEX",
+            "VT",
+            "2026-09-01",
+            12.5,
+            1.0,
+        ));
+        let mut data = human_market_data();
+        data.market = Some(market);
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown_market_section(&markdown).contains("| CUSTOM_INDEX | Vermont |"));
+        assert!(html_market_section(&html).contains("<td>CUSTOM_INDEX</td><td>Vermont</td>"));
+    }
+
+    #[test]
+    fn market_values_and_dates_use_plain_units() {
+        assert_eq!(market_yoy(Some(15.18)), "up 15.18%");
+        assert_eq!(market_yoy(Some(-1.2)), "down 1.20%");
+        assert_eq!(market_yoy(Some(0.0)), "flat");
+        assert_eq!(market_yoy(None), "not reported");
+        assert_eq!(market_value("MORTGAGE30US", 7.21), "7.21%");
+        assert_eq!(market_value("VTSTHPI", 889.49), "889.49");
+        assert_eq!(market_value("ZHVI", 407_718.51), "$407,718.51");
+        assert_eq!(market_value("for_sale_inventory", 28.0), "28");
+        assert_eq!(market_date("2026-11-25"), "Nov 25, 2026");
+        assert_eq!(market_date("fall 2026"), "fall 2026");
+    }
+
+    #[test]
+    fn data_json_market_points_stay_raw() {
+        let value: serde_json::Value =
+            serde_json::from_str(&human_market_data().to_json_pretty().expect("json"))
+                .expect("parse");
+        let points = value["market"]["points"].as_array().expect("points");
+
+        assert_eq!(points[0]["metric"], "MORTGAGE30US");
+        assert_eq!(points[0]["value"], 7.21);
+        assert_eq!(points[1]["metric"], "VTSTHPI");
+        assert_eq!(points[2]["metric"], "ATNHPIUS50021A");
+        assert_eq!(points[2]["geo"], "Rutland County, VT");
+        assert_eq!(points[3]["metric"], "ZHVI");
+        assert_eq!(points[3]["value"], 407_718.51);
+        assert_eq!(points[4]["source"], "zillow");
     }
 
     #[test]
