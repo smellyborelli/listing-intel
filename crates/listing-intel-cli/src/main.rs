@@ -163,9 +163,10 @@ enum Command {
         /// Living area for the build cost stack.
         #[arg(long)]
         sqft: Option<u32>,
-        /// builder_grade, production, custom, timber, or modular.
-        #[arg(long, default_value = "custom")]
-        tier: String,
+        /// builder_grade, production, custom, timber, or modular. Adds the
+        /// new-construction stack; needs --sqft.
+        #[arg(long)]
+        tier: Option<String>,
         /// Add one year of Vermont PTT archive records.
         #[arg(long)]
         ptt_year: Option<u16>,

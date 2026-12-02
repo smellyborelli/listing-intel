@@ -10,9 +10,9 @@ use listing_intel_core::{
     PermitStatus, RecordContext, RecordSources, RentalCsvSource, RentalsOptions, ReportData,
     ReportGap, Result, SURVEY_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE, ZONING_FILE,
     analyze, analyze_rentals, build_stack, canonical_zip_url, collect_town_text, default_cache_dir,
-    default_town_cache_dir, load_active, lookup_town, not_configured_gap, offline_report,
-    parse_assessor_card, parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today,
-    slug_from_address, supplied_canonical, town_config, transfers_for_span, zip_from_address,
+    default_town_cache_dir, load_active, lookup_town, not_configured_gap, parse_assessor_card,
+    parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today, slug_from_address,
+    supplied_canonical, town_config, transfers_for_span, zip_from_address,
 };
 
 use super::cards::WWDOCS_ORIGIN;
@@ -29,7 +29,8 @@ pub struct ReportArgs {
     pub rentals_csv: Option<PathBuf>,
     pub subject_sqft: Option<f64>,
     pub sqft: Option<u32>,
-    pub tier: String,
+    /// The cost-stack tier, only when the caller asked for a new-build stack.
+    pub tier: Option<String>,
     pub ptt_year: Option<u16>,
     pub assessor_paste: Option<PathBuf>,
     pub permits_paste: Option<PathBuf>,
@@ -301,9 +302,17 @@ pub fn run(args: ReportArgs) -> Result<()> {
         }
     };
 
-    let build = match args.sqft {
-        Some(sqft) => Some(build_stack(sqft, &args.tier, false, false)?),
-        None => None,
+    let build = match (args.tier.as_deref(), args.sqft) {
+        (Some(tier), Some(sqft)) => Some(build_stack(sqft, tier, false, false)?),
+        (Some(_), None) => {
+            gaps.push(ReportGap {
+                section: "Build".to_string(),
+                message: "The new-construction stack was not built: no living area was supplied."
+                    .to_string(),
+            });
+            None
+        }
+        (None, _) => None,
     };
 
     let flood = if args.offline {
@@ -330,8 +339,6 @@ pub fn run(args: ReportArgs) -> Result<()> {
             }
         }
     };
-
-    let offline = Some(offline_report(&address)?);
 
     let assessor_paste = args.assessor_paste.as_deref().map(paste_name);
     let assessor = match &args.assessor_paste {
@@ -363,8 +370,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
         None => {
             gaps.push(ReportGap {
                 section: "Assessor card".to_string(),
-                message: "No saved VGSI card was supplied. Run `cards` and pass --assessor-paste."
-                    .to_string(),
+                message: "No VGSI card was supplied.".to_string(),
             });
             None
         }
@@ -404,8 +410,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
         None => {
             gaps.push(ReportGap {
                 section: "Permits and plans".to_string(),
-                message: "No saved WWDocs page was supplied. Run `cards` and pass --permits-paste."
-                    .to_string(),
+                message: "No WWDocs page was supplied.".to_string(),
             });
             None
         }
@@ -445,7 +450,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
                     gaps.push(ReportGap {
                         section: "Deed index".to_string(),
                         message: format!(
-                            "The saved deed index at {} had no data rows. Check the paste.",
+                            "The saved deed index at {} had no data rows.",
                             paste_name(path)
                         ),
                     });
@@ -565,8 +570,8 @@ pub fn run(args: ReportArgs) -> Result<()> {
         rentals_csv_path,
         market,
         build,
+        requested_sqft: args.sqft,
         flood,
-        offline,
         offline_notes,
         records,
         town_text,
@@ -726,16 +731,14 @@ fn match_note_gap(note: Option<&str>) -> Option<ReportGap> {
 fn missing_comps_gap() -> ReportGap {
     ReportGap {
         section: "Comps".to_string(),
-        message: "No MLS CSV was given, so no comps were read. Pass --csv to add the comp set."
-            .to_string(),
+        message: "No MLS export supplied.".to_string(),
     }
 }
 
 fn missing_rentals_gap() -> ReportGap {
     ReportGap {
         section: "Rentals".to_string(),
-        message: "No rental CSV was supplied. Export rental comps and pass --rentals-csv."
-            .to_string(),
+        message: "No rental CSV supplied.".to_string(),
     }
 }
 
@@ -805,8 +808,7 @@ mod tests {
         let gap = missing_comps_gap();
 
         assert_eq!(gap.section, "Comps");
-        assert!(gap.message.contains("--csv"));
-        assert!(gap.message.contains("no comps"));
+        assert_eq!(gap.message, "No MLS export supplied.");
     }
 
     #[test]
@@ -814,10 +816,7 @@ mod tests {
         let gap = missing_rentals_gap();
 
         assert_eq!(gap.section, "Rentals");
-        assert_eq!(
-            gap.message,
-            "No rental CSV was supplied. Export rental comps and pass --rentals-csv."
-        );
+        assert_eq!(gap.message, "No rental CSV supplied.");
     }
 
     #[test]

@@ -32,6 +32,8 @@ pub const DEED_SEARCH_URL: &str =
 pub const PARCEL_VIEWER_URL: &str = "https://maps.vcgi.vermont.gov/parcelviewer";
 /// The state survey archive.
 pub const LAND_SURVEY_URL: &str = "https://landsurvey.vermont.gov/";
+/// The statewide town highway map set. It shows the road class.
+pub const TOWN_HIGHWAY_MAP_URL: &str = "https://vtrans.vermont.gov/planning/maps/town-maps";
 
 /// One configured town adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

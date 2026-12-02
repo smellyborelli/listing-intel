@@ -30,7 +30,6 @@ use serde::{Deserialize, Serialize};
 use crate::build::BuildStack;
 use crate::comps::{ActiveReport, CompsReport};
 use crate::error::{Error, Result};
-use crate::offline::OfflineReport;
 use crate::rentals::RentalsReport;
 use crate::sources::fema::FloodReport;
 use crate::sources::vcgi::{PARCEL_LAYER, TRANSFER_LAYER};
@@ -114,8 +113,10 @@ pub struct ReportData {
     pub rentals_csv_path: Option<String>,
     pub market: Option<MarketReport>,
     pub build: Option<BuildStack>,
+    /// The living area passed on `--sqft`, even when no cost stack was built.
+    /// It is a lower-priority source for the existing-building table.
+    pub requested_sqft: Option<u32>,
     pub flood: Option<FloodReport>,
-    pub offline: Option<OfflineReport>,
     /// Notes under numbered checklist items: what was checked offline and what
     /// still needs a person. Keyed by item number.
     pub offline_notes: BTreeMap<u8, String>,
@@ -565,15 +566,6 @@ impl ReportData {
                     flood.retrieved_at.clone(),
                 ));
             }
-        }
-
-        if let Some(offline) = &self.offline {
-            rows.push(SourceRow::new(
-                "Offline checklist",
-                format!("{} items in 3 buckets", offline.items.len()),
-                "",
-                offline.retrieved_at.clone(),
-            ));
         }
 
         rows
@@ -1238,11 +1230,237 @@ fn deal_rentals(data: &ReportData) -> String {
 fn deal_records(data: &ReportData) -> String {
     match &data.records {
         Some(records) => format!(
-            "{} present; {} missing",
+            "{} saved; {} to pull",
             records.present_count(),
             records.missing_count()
         ),
         None => NOT_IN_PACK.to_string(),
+    }
+}
+
+/// The existing building's facts as `[item, value, source]`, and whether any of
+/// the facts that keep the Build section are present.
+///
+/// Source priority follows the pack: the assessor card, then the value the
+/// caller passed, then the MLS subject row. A figure that no source supplies is
+/// `not reported`; it is never zero.
+pub(crate) fn existing_building(data: &ReportData) -> (Vec<Vec<String>>, bool) {
+    const NOT_REPORTED: &str = "not reported";
+
+    let living_area = existing_living_area(data);
+    let year = existing_year(data);
+    let beds_baths = existing_beds_baths(data);
+    let lot = existing_lot(data);
+    let last_sale = living_area.and_then(|(area, _)| existing_last_sale_per_sqft(data, area));
+    let list = living_area.and_then(|(area, _)| existing_list_per_sqft(data, area));
+    let assessed = living_area.and_then(|(area, _)| existing_assessed_per_sqft(data, area));
+    let split = existing_assessed_split(data);
+
+    let present = living_area.is_some()
+        || year.is_some()
+        || beds_baths.is_some()
+        || lot.is_some()
+        || last_sale.is_some()
+        || list.is_some();
+
+    let row = |item: &str, value: Option<(String, &str)>| match value {
+        Some((value, source)) => vec![item.to_string(), value, source.to_string()],
+        None => vec![
+            item.to_string(),
+            NOT_REPORTED.to_string(),
+            NOT_REPORTED.to_string(),
+        ],
+    };
+
+    let rows = vec![
+        row(
+            "Living area",
+            living_area.map(|(area, source)| (sqft_label(area), source)),
+        ),
+        row(
+            "Year built",
+            year.map(|(year, source)| (year.to_string(), source)),
+        ),
+        row("Beds / baths", beds_baths),
+        row(
+            "Lot",
+            lot.map(|(acres, source)| (acre_label(acres), source)),
+        ),
+        row("Last sale $/sqft", last_sale),
+        row("List $/sqft", list),
+        row("Assessed $/sqft", assessed),
+        row("Assessed building / land", split),
+    ];
+
+    (rows, present)
+}
+
+fn existing_living_area(data: &ReportData) -> Option<(f64, &'static str)> {
+    if let Some(area) = data
+        .assessor
+        .as_ref()
+        .and_then(|card| card.living_area_sqft)
+        .filter(|area| *area > 0)
+    {
+        return Some((area as f64, "VGSI"));
+    }
+    if let Some(area) = data.requested_sqft.filter(|area| *area > 0) {
+        return Some((f64::from(area), "requested"));
+    }
+    data.comps
+        .as_ref()
+        .and_then(|comps| comps.subject.as_ref())
+        .and_then(|subject| subject.comp.sqft)
+        .filter(|area| *area > 0.0)
+        .map(|area| (area, "MLS"))
+}
+
+fn existing_year(data: &ReportData) -> Option<(i64, &'static str)> {
+    if let Some(year) = data
+        .assessor
+        .as_ref()
+        .and_then(|card| card.year_built)
+        .filter(|year| *year > 0)
+    {
+        return Some((year, "VGSI"));
+    }
+    data.comps
+        .as_ref()
+        .and_then(|comps| comps.subject.as_ref())
+        .and_then(|subject| subject.comp.year_built)
+        .filter(|year| *year > 0)
+        .map(|year| (i64::from(year), "MLS"))
+}
+
+fn existing_beds_baths(data: &ReportData) -> Option<(String, &'static str)> {
+    if let Some(card) = &data.assessor {
+        let baths = match (card.baths_full, card.baths_half) {
+            (Some(full), Some(half)) => Some(full as f64 + half as f64 * 0.5),
+            (Some(full), None) => Some(full as f64),
+            (None, Some(half)) => Some(half as f64 * 0.5),
+            (None, None) => None,
+        };
+        if card.bedrooms.is_some() || baths.is_some() {
+            return Some((
+                format!(
+                    "{} / {}",
+                    card.bedrooms
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    baths
+                        .map(trim_number)
+                        .unwrap_or_else(|| "not reported".to_string())
+                ),
+                "VGSI",
+            ));
+        }
+    }
+    let subject = data.comps.as_ref().and_then(|comps| comps.subject.as_ref());
+    let (beds, baths) = match subject {
+        Some(subject) => (subject.comp.beds, subject.comp.baths),
+        None => (None, None),
+    };
+    if beds.is_none() && baths.is_none() {
+        return None;
+    }
+    Some((
+        format!(
+            "{} / {}",
+            beds.map(trim_number)
+                .unwrap_or_else(|| "not reported".to_string()),
+            baths
+                .map(trim_number)
+                .unwrap_or_else(|| "not reported".to_string())
+        ),
+        "MLS",
+    ))
+}
+
+fn existing_lot(data: &ReportData) -> Option<(f64, &'static str)> {
+    if let Some(acres) = data.parcel.as_ref().and_then(|parcel| parcel.acres) {
+        return Some((acres, "VCGI"));
+    }
+    data.assessor
+        .as_ref()
+        .and_then(|card| card.acres)
+        .map(|acres| (acres, "VGSI"))
+}
+
+fn existing_last_sale_per_sqft(
+    data: &ReportData,
+    living_area: f64,
+) -> Option<(String, &'static str)> {
+    let transfer = data
+        .transfers
+        .iter()
+        .filter(|transfer| transfer.price.is_some())
+        .max_by(|left, right| left.close_date.cmp(&right.close_date))?;
+    let price = transfer.price?;
+    let source = if transfer.source == "ptt" {
+        "Vermont PTT"
+    } else {
+        "VCGI"
+    };
+    Some((money_float(Some(price / living_area)), source))
+}
+
+fn existing_list_per_sqft(data: &ReportData, living_area: f64) -> Option<(String, &'static str)> {
+    let list_price = data
+        .comps
+        .as_ref()
+        .and_then(|comps| comps.subject.as_ref())
+        .and_then(|subject| subject.comp.list_price)?;
+    Some((money_float(Some(list_price / living_area)), "MLS"))
+}
+
+fn existing_assessed_per_sqft(
+    data: &ReportData,
+    living_area: f64,
+) -> Option<(String, &'static str)> {
+    if let Some(assessed) = data
+        .town
+        .as_ref()
+        .and_then(|town| town.current.assessed)
+        .filter(|value| *value > 0)
+    {
+        return Some((money_float(Some(assessed as f64 / living_area)), "town"));
+    }
+    let assessed = data
+        .parcel
+        .as_ref()
+        .and_then(|parcel| parcel.total_value)
+        .filter(|value| *value > 0)?;
+    Some((money_float(Some(assessed as f64 / living_area)), "VCGI"))
+}
+
+fn existing_assessed_split(data: &ReportData) -> Option<(String, &'static str)> {
+    if let Some(card) = &data.assessor
+        && let (Some(building), Some(land)) = (card.building_value, card.land_value)
+    {
+        return Some((format!("${} / ${}", money(building), money(land)), "town"));
+    }
+    let parcel = data.parcel.as_ref()?;
+    match (parcel.improvement_value, parcel.land_value) {
+        (Some(building), Some(land)) => {
+            Some((format!("${} / ${}", money(building), money(land)), "VCGI"))
+        }
+        _ => None,
+    }
+}
+
+fn sqft_label(area: f64) -> String {
+    if (area - area.round()).abs() < 0.005 {
+        format!("{} sqft", money(area.round() as i64))
+    } else {
+        format!("{} sqft", trim_number(area))
+    }
+}
+
+fn acre_label(acres: f64) -> String {
+    if (acres - acres.round()).abs() < 0.005 {
+        format!("{acres:.1} ac")
+    } else {
+        format!("{} ac", trim_number(acres))
     }
 }
 
@@ -1255,8 +1473,8 @@ mod tests {
     use super::*;
     use crate::build::build_stack;
     use crate::comps::{CompsOptions, CsvSource, analyze};
-    use crate::offline::offline_report;
     use crate::sources::fema::{GeoPoint, parse_flood_body};
+    use crate::town::assessor::parse_assessor_card;
     use crate::town::deed::{DeedReport, parse_deed_paste};
     use crate::types::{MarketPoint, Parcel, Transfer};
 
@@ -1527,6 +1745,13 @@ mod tests {
         }
     }
 
+    fn assessor() -> AssessorCard {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/town/vgsi-card.html");
+        let html = std::fs::read_to_string(path).expect("assessor fixture");
+        parse_assessor_card(&html, "999-999-10001").expect("assessor card")
+    }
+
     fn data() -> ReportData {
         ReportData {
             address: "1 Test Road, Killington, VT 05751".to_string(),
@@ -1554,8 +1779,8 @@ mod tests {
             rentals_csv_path: Some("fixtures/rentals/sample.csv".to_string()),
             market: Some(market()),
             build: Some(build_stack(1100, "custom", false, false).expect("build stack")),
+            requested_sqft: Some(1100),
             flood: Some(flood()),
-            offline: Some(offline_report("1 Test Road, Killington, VT 05751").expect("offline")),
             offline_notes: std::collections::BTreeMap::new(),
             records: Some(records_report()),
             town_text: Vec::new(),
@@ -1601,7 +1826,6 @@ mod tests {
             "## Market",
             "## Build",
             "## Flood",
-            "## Data not on the net",
             "## Sources",
             "## Limits",
         ] {
@@ -1854,14 +2078,15 @@ mod tests {
     }
 
     #[test]
-    fn the_full_cma_renders_when_the_active_export_is_missing() {
+    fn the_cma_review_survives_a_missing_active_export() {
         let mut data = data();
         data.active_comps = None;
 
         let text = markdown::render(&data);
 
-        assert!(text.contains("### Full CMA"));
-        assert!(!text.contains("### CMA review"));
+        assert!(text.contains("### CMA review"));
+        assert!(!text.contains("### Full CMA"));
+        assert!(!text.contains("## Full CMA"));
     }
 
     #[test]
@@ -1948,21 +2173,24 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_comps_block_still_renders_its_gap_in_both_formats() {
+    fn a_missing_comps_block_omits_the_section() {
         let mut data = data();
         data.comps = None;
         data.csv_path = None;
-        let message = "No MLS CSV was given, so no comps were read.";
         data.gaps.push(ReportGap {
             section: "Comps".to_string(),
-            message: message.to_string(),
+            message: "No MLS export supplied.".to_string(),
         });
 
         let markdown = markdown::render(&data);
         let html = html::render(&data);
 
-        assert!(markdown.contains(&format!("- {message}")));
-        assert!(html.contains(message));
+        assert!(!markdown.contains("## Comps"));
+        assert!(!html.contains("<h2>Comps</h2>"));
+        for text in [&markdown, &html] {
+            assert!(!text.contains("Full CMA"));
+            assert!(!text.contains("No MLS export supplied"));
+        }
     }
 
     #[test]
@@ -2015,17 +2243,22 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_rental_csv_renders_the_named_gap() {
+    fn a_missing_rental_csv_omits_the_rentals_section() {
         let mut data = data();
         data.rentals = None;
         data.rentals_csv_path = None;
-        let message = "No rental CSV was supplied. Export rental comps and pass --rentals-csv.";
+        data.gaps.push(ReportGap {
+            section: "Rentals".to_string(),
+            message: "No rental CSV was supplied. Export rental comps and pass --rentals-csv."
+                .to_string(),
+        });
 
         let markdown = markdown::render(&data);
         let html = html::render(&data);
 
-        assert!(markdown.contains(message));
-        assert!(html.contains(message));
+        assert!(!markdown.contains("## Rentals"));
+        assert!(!html.contains("<h2>Rentals</h2>"));
+        assert!(!markdown.contains("No rental CSV was supplied"));
     }
 
     #[test]
@@ -2043,7 +2276,7 @@ mod tests {
     }
 
     #[test]
-    fn a_not_queried_deed_report_carries_coverage_and_book_page() {
+    fn a_not_queried_deed_report_omits_the_section() {
         let mut data = data();
         let mut transfer = transfer();
         transfer.deed_book = Some("100".to_string());
@@ -2058,13 +2291,12 @@ mod tests {
             "2026-11-30",
         ));
 
-        let text = markdown::render(&data);
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
 
-        assert!(text.contains("## Deed index"));
-        assert!(text.contains("Not queried"));
-        assert!(text.contains("1980-01-01"));
-        assert!(text.contains("2026-10-07"));
-        assert!(text.contains("100/1"));
+        assert!(!markdown.contains("## Deed index"));
+        assert!(!html.contains("<h2>Deed index</h2>"));
+        assert!(!markdown.contains("Not queried"));
     }
 
     #[test]
@@ -2127,7 +2359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_town_record_renders_its_gap_in_both_formats() {
+    fn a_missing_town_record_omits_the_section() {
         let mut data = data();
         data.gaps.push(ReportGap {
             section: "Town assessment and tax".to_string(),
@@ -2137,12 +2369,13 @@ mod tests {
         let markdown = markdown::render(&data);
         let html = html::render(&data);
 
-        assert!(markdown.contains("No town adapter is configured for EXAMPLE."));
-        assert!(html.contains("No town adapter is configured for EXAMPLE."));
+        assert!(!markdown.contains("## Town assessment and tax"));
+        assert!(!html.contains("<h2>Town assessment and tax</h2>"));
+        assert!(!markdown.contains("No town adapter is configured for EXAMPLE."));
     }
 
     #[test]
-    fn a_failed_town_fetch_renders_the_error_gap_in_both_formats() {
+    fn a_failed_town_fetch_omits_the_section() {
         let mut data = data();
         data.gaps.push(ReportGap {
             section: "Town assessment and tax".to_string(),
@@ -2152,8 +2385,9 @@ mod tests {
         let markdown = markdown::render(&data);
         let html = html::render(&data);
 
-        assert!(markdown.contains("HTTP 500 from https://example.test/listers"));
-        assert!(html.contains("HTTP 500 from https://example.test/listers"));
+        assert!(!markdown.contains("## Town assessment and tax"));
+        assert!(!html.contains("<h2>Town assessment and tax</h2>"));
+        assert!(!markdown.contains("HTTP 500 from https://example.test/listers"));
     }
 
     #[test]
@@ -2177,20 +2411,19 @@ mod tests {
     }
 
     #[test]
-    fn a_report_without_a_deed_paste_still_renders_the_deed_section() {
+    fn a_report_without_a_deed_paste_omits_the_deed_section() {
         let mut data = data();
         data.deed = None;
         data.deed_paste = None;
 
         let markdown = markdown::render(&data);
 
-        assert!(markdown.contains("## Deed index"));
-        assert!(markdown.contains("Not queried"));
-        assert!(html::render(&data).contains("<h2>Deed index</h2>"));
+        assert!(!markdown.contains("## Deed index"));
+        assert!(!html::render(&data).contains("<h2>Deed index</h2>"));
     }
 
     #[test]
-    fn an_unreadable_deed_paste_says_so() {
+    fn an_unreadable_deed_paste_omits_the_deed_section() {
         let mut data = data();
         data.deed = None;
         data.deed_paste = Some("deed.tsv".to_string());
@@ -2198,28 +2431,9 @@ mod tests {
         let markdown = markdown::render(&data);
         let html = html::render(&data);
 
-        assert!(markdown.contains("The deed paste could not be read."));
-        assert!(html.contains("The deed paste could not be read."));
-        assert!(!markdown.contains("Not queried. No RECORDhub deed index was supplied."));
-    }
-
-    #[test]
-    fn offline_notes_render_under_their_numbered_items() {
-        let mut data = data();
-        data.offline_notes
-            .insert(1, "Checked via WWDocs on 2026-12-01.".to_string());
-        data.offline_notes
-            .insert(15, "2026 grievance window closed 2026-06-05.".to_string());
-
-        let markdown = markdown::render(&data);
-        let html = html::render(&data);
-
-        assert!(markdown.contains("- Note: Checked via WWDocs on 2026-12-01."));
-        assert!(
-            html.contains(
-                "<div class=\"note\">Note: 2026 grievance window closed 2026-06-05.</div>"
-            )
-        );
+        assert!(!markdown.contains("## Deed index"));
+        assert!(!html.contains("<h2>Deed index</h2>"));
+        assert!(!markdown.contains("The deed paste could not be read."));
     }
 
     #[test]
@@ -2233,15 +2447,17 @@ mod tests {
     }
 
     #[test]
-    fn html_offline_items_keep_the_canonical_numbers() {
+    fn the_report_omits_the_offline_checklist_but_the_command_still_runs() {
         let markdown = markdown::render(&data());
         let html = html::render(&data());
 
-        assert_eq!(html.matches("<li value=").count(), 15);
-        assert!(markdown.contains("2. **Well records and water tests**"));
-        assert!(html.contains("<li value=\"2\"><strong>Well records and water tests</strong>"));
-        assert!(markdown.contains("10. **Oil tank status**"));
-        assert!(html.contains("<li value=\"10\"><strong>Oil tank status</strong>"));
+        assert!(!markdown.contains("Data not on the net"));
+        assert!(!html.contains("Data not on the net"));
+        assert!(!html.contains("<li value="));
+
+        let offline = crate::offline::offline_report("1 Test Road, Killington, VT 05751")
+            .expect("standalone offline report");
+        assert_eq!(offline.items.len(), 15);
     }
 
     #[test]
@@ -2279,7 +2495,6 @@ mod tests {
             "market",
             "build",
             "flood",
-            "offline",
             "gaps",
             "sources",
         ] {
@@ -2368,6 +2583,43 @@ mod tests {
     }
 
     #[test]
+    fn a_synthetic_assessor_shows_the_build_table() {
+        let mut data = data();
+        data.assessor = Some(assessor());
+        data.build = None;
+        data.requested_sqft = None;
+        data.comps = None;
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("## Build"));
+        assert!(markdown.contains("### Existing building"));
+        assert!(markdown.contains("Living area"));
+        assert!(html.contains("<h2>Build</h2>"));
+        assert!(html.contains("<td>Living area</td>"));
+        assert!(!markdown.contains("### New construction"));
+    }
+
+    #[test]
+    fn a_report_without_building_facts_omits_the_build_section() {
+        let mut data = data();
+        data.build = None;
+        data.requested_sqft = None;
+        data.comps = None;
+        data.assessor = None;
+        data.parcel = None;
+        data.transfers.clear();
+        data.town = None;
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(!markdown.contains("## Build"));
+        assert!(!html.contains("<h2>Build</h2>"));
+    }
+
+    #[test]
     fn a_missing_deal_sheet_fact_reads_not_in_the_pack() {
         let mut empty = data();
         empty.parcel = None;
@@ -2392,37 +2644,32 @@ mod tests {
     #[test]
     fn records_follow_permits_and_name_the_links() {
         let text = markdown::render(&data());
-        let permits = text.find("## Permits and plans").expect("permits");
         let records = text.find("## Records").expect("records");
         let comps = text.find("## Comps").expect("comps");
 
-        assert!(permits < records && records < comps);
+        assert!(records < comps);
+        assert!(text.contains("### Pull these yourself"));
         assert!(
             text.contains("[Vermont Parcel Viewer](https://maps.vcgi.vermont.gov/parcelviewer)")
         );
         assert!(text.contains(
-            "[VGSI card](https://gis.vgsi.com/KillingtonVT/Search.aspx) — Mblu 999/999 10001."
-        ));
-        assert!(text.contains(
             "[WWDocs](https://anrweb.vt.gov/DEC/WWDocs/Default.aspx) — SPAN 999-999-10001."
         ));
-        assert!(text.contains("[RECORDhub](https://recordhub.cottsystems.com/KillngtonVT/Portal/SearchSites/Home?OrganizationId=178) — Book/page 100/1."));
         assert!(text.contains("[Town permit portal](https://us.cloudpermit.com/killington-vt/)."));
         assert!(text.contains(
             "[Vermont Land Survey Library](https://landsurvey.vermont.gov/) — search the town and address for recorded surveys."
         ));
-        assert!(text.contains(
-            "- Permits: WWDocs project — save as records/permits/wwdocs-project.pdf and pass --permits-pdf"
-        ));
-        assert!(text.contains("- Town: Tax bill — save as records/town/tax-bill.pdf"));
-        assert!(text.contains("Folder: `records/`. Manifest: `records/manifest.csv`."));
+        assert!(text.contains("| Assessor | assessor card |"));
+        assert!(!text.contains("save as"));
+        assert!(!text.contains("--permits-pdf"));
+        assert!(!text.contains("Export "));
     }
 
     #[test]
     fn the_records_table_groups_by_category() {
         let text = markdown::render(&data());
         let start = text.find("## Records").expect("records");
-        let end = text.find("### Links").expect("links");
+        let end = text.find("### Pull these yourself").expect("links blip");
         let section = &text[start..end];
 
         assert!(section.contains("| Category | Record | File | Source | Status |"));
@@ -2432,13 +2679,16 @@ mod tests {
         let town = section.find("| Town |").expect("town row");
 
         assert!(assessor < permits && permits < deed && deed < town);
+        assert!(!section.contains("| missing |"));
     }
 
     #[test]
     fn the_records_table_lists_text_extracts_and_their_count() {
         let markdown = markdown::render(&data());
         let start = markdown.find("## Records").expect("records");
-        let end = markdown.find("### Links").expect("links");
+        let end = markdown
+            .find("### Pull these yourself")
+            .expect("links blip");
         let section = &markdown[start..end];
 
         assert!(section.contains(
@@ -2453,7 +2703,9 @@ mod tests {
 
     #[test]
     fn html_records_links_are_anchors() {
-        let text = html::render(&data());
+        let mut data = data();
+        data.records = None;
+        let text = html::render(&data);
 
         assert!(text.contains(
             "<a href=\"https://maps.vcgi.vermont.gov/parcelviewer\">Vermont Parcel Viewer</a>"
@@ -2466,8 +2718,68 @@ mod tests {
                 "<a href=\"https://gis.vgsi.com/KillingtonVT/Search.aspx\">VGSI card</a>"
             )
         );
+        assert!(
+            text.contains("<a href=\"https://anrweb.vt.gov/DEC/WWDocs/Default.aspx\">WWDocs</a>")
+        );
+        assert!(text.contains(
+            "<a href=\"https://recordhub.cottsystems.com/KillngtonVT/Portal/SearchSites/Home?OrganizationId=178\">RECORDhub</a>"
+        ));
         assert!(text.contains("<h2>Records</h2>"));
-        assert!(text.contains("<strong>Missing:</strong>"));
+        assert!(text.contains("<h3>Pull these yourself</h3>"));
+        assert!(!text.contains("<strong>Missing:</strong>"));
+        assert!(!text.contains("save as"));
+    }
+
+    #[test]
+    fn a_sparse_report_keeps_only_the_data_sections() {
+        let mut data = data();
+        data.town = None;
+        data.assessor = None;
+        data.permits = None;
+        data.deed = None;
+        data.rentals = None;
+        data.active_comps = None;
+        data.comps = None;
+        data.build = None;
+        data.requested_sqft = None;
+        data.flood = None;
+        data.town_text.clear();
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        for absent in [
+            "## Rentals",
+            "## Data not on the net",
+            "### Full CMA",
+            "## Assessor card",
+            "## Deed index",
+            "## Town assessment and tax",
+        ] {
+            assert!(!markdown.contains(absent), "found {absent}");
+        }
+        for present in [
+            "## Deal sheet",
+            "## Subject",
+            "## Records",
+            "### Pull these yourself",
+            "## Market",
+            "## Sources",
+            "## Limits",
+        ] {
+            assert!(markdown.contains(present), "missing {present}");
+        }
+        assert!(markdown.contains("saved;"));
+        assert!(markdown.contains("to pull"));
+        for instruction in ["Pass --", "Export ", "Save ", "Open ", "Query ", "Request "] {
+            assert!(!markdown.contains(instruction), "found {instruction}");
+            assert!(!html.contains(instruction), "found {instruction}");
+        }
+        assert!(!html.contains("<h2>Assessor card</h2>"));
+        assert!(!html.contains("<h2>Deed index</h2>"));
+        assert!(!html.contains("<h2>Town assessment and tax</h2>"));
+        assert!(!html.contains("<h2>Rentals</h2>"));
+        assert!(!html.contains("<h3>Full CMA</h3>"));
     }
 
     #[test]
@@ -2537,8 +2849,13 @@ mod tests {
         let documents = markdown
             .find("## Town documents (text)")
             .expect("town documents section");
-        let assessor = markdown.find("## Assessor card").expect("assessor section");
-        assert!(town < documents && documents < assessor);
+        assert!(!markdown.contains("## Assessor card"));
+        assert!(town < documents);
+        let between = &markdown[town + "## Town assessment and tax".len()..documents];
+        assert!(
+            !between.contains("\n## "),
+            "the town text did not follow the town data"
+        );
         assert!(markdown.contains("### Grand list"));
         assert!(markdown.contains("```text\nSMITH JOHN 1 TEST ROAD 250000\n```"));
         assert!(

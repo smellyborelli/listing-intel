@@ -1070,7 +1070,9 @@ impl RecordBuilder<'_> {
                     self.ocr_gap_emitted = true;
                     self.gaps.push(ReportGap {
                         section: "Records".to_string(),
-                        message: "Text extraction helper not found; documents are indexed without text. Install bin/listing-intel-ocr.".to_string(),
+                        message:
+                            "Text extraction helper not found; documents are indexed without text."
+                                .to_string(),
                     });
                 }
                 return;
@@ -2391,7 +2393,7 @@ mod tests {
             .iter()
             .filter(|gap| {
                 gap.message
-                    == "Text extraction helper not found; documents are indexed without text. Install bin/listing-intel-ocr."
+                    == "Text extraction helper not found; documents are indexed without text."
             })
             .collect();
         assert_eq!(missing.len(), 1);

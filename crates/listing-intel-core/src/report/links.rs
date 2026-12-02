@@ -17,6 +17,8 @@ pub struct ParcelLinks {
     pub wwdocs_search: String,
     pub deed_url: Option<String>,
     pub permit_portal_url: Option<String>,
+    pub listers_url: Option<String>,
+    pub town_office_url: Option<String>,
 }
 
 impl ParcelLinks {
@@ -29,6 +31,7 @@ impl ParcelLinks {
         } else {
             None
         };
+        let config = town_config(town);
         Self {
             span: formatted.clone(),
             book_page: book_page.map(str::to_string),
@@ -37,7 +40,11 @@ impl ParcelLinks {
             wwdocs_url: WWDOCS_SEARCH_URL.to_string(),
             wwdocs_search: formatted,
             deed_url: killington.then(|| DEED_SEARCH_URL.to_string()),
-            permit_portal_url: town_config(town).and_then(|config| config.permit_portal_url),
+            permit_portal_url: config
+                .as_ref()
+                .and_then(|config| config.permit_portal_url.clone()),
+            listers_url: config.as_ref().map(|config| config.listers_url.clone()),
+            town_office_url: config.map(|config| config.tax_url),
         }
     }
 }
@@ -72,6 +79,14 @@ mod tests {
             links.permit_portal_url.as_deref(),
             Some("https://us.cloudpermit.com/killington-vt/")
         );
+        assert_eq!(
+            links.listers_url.as_deref(),
+            Some("https://www.killingtontown.com/listers")
+        );
+        assert_eq!(
+            links.town_office_url.as_deref(),
+            Some("https://www.killingtontown.com/townmanager")
+        );
     }
 
     #[test]
@@ -82,6 +97,8 @@ mod tests {
         assert!(links.vgsi_form.is_none());
         assert!(links.deed_url.is_none());
         assert!(links.permit_portal_url.is_none());
+        assert!(links.listers_url.is_none());
+        assert!(links.town_office_url.is_none());
         assert_eq!(links.wwdocs_search, "999-999-10002");
         assert_eq!(links.wwdocs_url, WWDOCS_SEARCH_URL);
     }

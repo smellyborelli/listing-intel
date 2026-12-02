@@ -2,7 +2,7 @@
 name: listing-intel
 description: Use when given a Vermont property address or asked for a listing pack.
 metadata:
-  version: 0.5.2
+  version: 0.5.3
 ---
 
 # listing-intel
@@ -56,17 +56,18 @@ bin/listing-intel report --address "<address>" --desktop
 bin/listing-intel cards --address "<address>"
 ```
 
-The report's last line is `Pack: <path>`. Open that folder. Read the Deal
-sheet, Subject, Comps, Active competition, Records, and Town documents sections
-of `report.md`; do not read the full text files, the OCR text, or the PDFs.
+The report's last line is `Pack: <path>`. Open that folder. Read the sections
+that exist in `report.md`; empty sections are omitted. Do not read the full
+text files, the OCR text, or the PDFs.
 
 The first report is the public record. If no MLS export was passed, end it with
 the Full CMA block and ask for the two CSVs.
 
 ## Records
 
-Do not present the pack as complete while `Records` reads `0 present` and a
-card exists. Run this loop first.
+Attempt every source for every address. Save what exists. A pack with zero
+saved records is acceptable when the sources were tried; the report keeps the
+Pull these yourself links.
 
 - Static town, lister, clerk, planning, and MLS pages and PDFs: direct page
   read or download. No browser. One search for the official page; take the
@@ -147,7 +148,8 @@ deal-sheet table.
 **Assessment & tax:** <assessed> · <annual tax> [town]
 **Flood:** <zone> · SFHA <yes/no> [FEMA]
 **Comps:** <N> sold · median <$> · <$/sqft> · range <$low>–<$high>; <N> active · median list <$> [MLS]
-**Public records:** <N> present — <permits, plans, deed, town files>; <M> missing
+**Market:** 30-yr <rate>% · ZIP home value <$> (<yoy>) · for-sale <N> (<yoy>) [FRED/Zillow]
+**Public records:** <N> saved — <permits, plans, deed, town files>; pull links in the pack
 **Gaps:** <the three facts that would most improve the pack>
 ```
 

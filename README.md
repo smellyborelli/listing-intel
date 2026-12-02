@@ -1,6 +1,6 @@
 # listing-intel
 
-listing-intel builds a property research pack for a Vermont listing or buyer. Give it an address. It collects the public record: parcel, owner, acreage, recorded transfers, market history, the FEMA flood zone, a build cost stack, and the facts that are not on the internet. It adds sold comps and active competition from your PrimeMLS CSV exports, with a size-only range. It writes Markdown, HTML, JSON, and a source table. Every figure carries a source and a retrieval date. The public layers are Vermont. The comps and build stack work in any state.
+listing-intel builds a property research pack for a Vermont listing or buyer. Give it an address. It collects the public record: parcel, owner, acreage, recorded transfers, market history, the FEMA flood zone, and the existing building facts. It adds sold comps and active competition from your PrimeMLS CSV exports, with a size-only range, and a new-build cost stack when you pass --tier. It writes Markdown, HTML, JSON, and a source table. Every figure carries a source and a retrieval date. The public layers are Vermont. The comps and build stack work in any state.
 
 ## For the friend
 
