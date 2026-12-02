@@ -205,41 +205,23 @@ fn kind_for_stem(stem: &str) -> DocumentKind {
 }
 
 fn excerpt_for(kind: DocumentKind, lines: &[&str], tokens: &MatchTokens) -> (String, bool) {
-    let owner = matching_lines(lines, &tokens.owner);
-    let address = matching_lines(lines, &tokens.address);
-    let matches = if owner.is_empty() { address } else { owner };
+    let mut matches = matching_lines(lines, &tokens.owner);
+    matches.extend(matching_address_lines(lines, &tokens.address));
+    matches.sort_unstable();
+    matches.dedup();
 
-    match kind {
-        DocumentKind::GrandList => {
-            if matches.is_empty() {
-                (first_lines(lines, 20), false)
-            } else {
-                let windows = merge_windows(&matches, 2, 3, 3, lines.len());
-                (lines_from_windows(lines, &windows, 24), true)
-            }
-        }
-        DocumentKind::TaxRates => (first_lines(lines, 24), true),
-        DocumentKind::TaxWarrant => warrant_excerpt(lines, &matches),
-        DocumentKind::Other => (first_lines(lines, 12), false),
-    }
-}
-
-/// A warrant page is matched only when an owner or address word is on it. A
-/// dollar amount is context: it fills the fallback when no token matched, and
-/// it rides along in the window when a token did match.
-fn warrant_excerpt(lines: &[&str], matches: &[usize]) -> (String, bool) {
     if matches.is_empty() {
-        let dollars: Vec<usize> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| has_dollar_amount(line))
-            .map(|(index, _)| index)
-            .collect();
-        return (selected_lines(lines, &dollars, 12), false);
+        return (String::new(), false);
     }
 
-    let windows = merge_windows(matches, 2, 2, usize::MAX, lines.len());
-    (lines_from_windows(lines, &windows, 24), true)
+    let (before, after, cap) = match kind {
+        DocumentKind::GrandList => (6, 6, 24),
+        DocumentKind::TaxRates => (1, 3, 24),
+        DocumentKind::TaxWarrant => (2, 2, 24),
+        DocumentKind::Other => (1, 2, 12),
+    };
+    let windows = merge_windows(&matches, before, after, usize::MAX, lines.len());
+    (lines_from_windows(lines, &windows, cap), true)
 }
 
 fn matching_lines(lines: &[&str], tokens: &[String]) -> Vec<usize> {
@@ -251,6 +233,42 @@ fn matching_lines(lines: &[&str], tokens: &[String]) -> Vec<usize> {
         .collect()
 }
 
+/// An address line carries the house number and a street word. A line that
+/// only names the town, such as a page header or a mailing city, is not a
+/// match. When the address has no house number, any address word will do.
+fn matching_address_lines(lines: &[&str], tokens: &[String]) -> Vec<usize> {
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| contains_address_token(line, tokens))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn contains_address_token(line: &str, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return false;
+    }
+    let lower = line.to_lowercase();
+    let number = tokens.iter().find(|token| is_number(token));
+    let words: Vec<&str> = words(&lower).collect();
+    let Some(number) = number else {
+        return tokens.iter().any(|token| lower.contains(token));
+    };
+    if !words.iter().any(|word| word == number) {
+        return false;
+    }
+    let street_words: Vec<&String> = tokens.iter().filter(|token| !is_number(token)).collect();
+    street_words.is_empty()
+        || street_words
+            .iter()
+            .any(|token| lower.contains(token.as_str()))
+}
+
+fn is_number(token: &str) -> bool {
+    !token.is_empty() && token.chars().all(|character| character.is_ascii_digit())
+}
+
 fn contains_token(line: &str, tokens: &[String]) -> bool {
     let lower = line.to_lowercase();
     tokens.iter().any(|token| {
@@ -260,30 +278,6 @@ fn contains_token(line: &str, tokens: &[String]) -> bool {
             lower.contains(token)
         }
     })
-}
-
-/// True when a line has `$` followed by at least one digit, with commas allowed.
-fn has_dollar_amount(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte != b'$' {
-            continue;
-        }
-        let mut digits = 0;
-        let mut position = index + 1;
-        while position < bytes.len()
-            && (bytes[position].is_ascii_digit() || bytes[position] == b',')
-        {
-            if bytes[position].is_ascii_digit() {
-                digits += 1;
-            }
-            position += 1;
-        }
-        if digits > 0 {
-            return true;
-        }
-    }
-    false
 }
 
 /// Merge line windows that touch or overlap. The order is the line order.
@@ -321,27 +315,6 @@ fn lines_from_windows(lines: &[&str], windows: &[(usize, usize)], cap: usize) ->
         }
     }
     selected.join("\n")
-}
-
-fn selected_lines(lines: &[&str], indexes: &[usize], cap: usize) -> String {
-    indexes
-        .iter()
-        .filter_map(|index| lines.get(*index))
-        .map(|line| line.trim_end())
-        .filter(|line| !line.trim().is_empty())
-        .take(cap)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn first_lines(lines: &[&str], count: usize) -> String {
-    lines
-        .iter()
-        .map(|line| line.trim_end())
-        .filter(|line| !line.trim().is_empty())
-        .take(count)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]
@@ -432,15 +405,47 @@ ROW 05
     }
 
     #[test]
+    fn the_parcel_owner_and_address_lines_are_in_the_excerpt() {
+        let text = "\
+--- page 366 ---
+05/01/2025 Town of Hartford Grand List Page 366 of 1123
+----------------------------------------------------------------
+GAUDET JESSICA A | MUNICIPAL HOMESTEAD NONHOMESTEAD
+PO BOX 311 |
+|TOTAL REAL 277,700 277,700
+WILDER VT 05088-0311 |SPEC EXEMPTION 0
+TAX MAP: 12-7177 |
+PROP DESC: 101 1 FAMILY |
+911 ADDR: 1224 MARSH FAMILY ROAD |
+PARCEL ID: 11592/ SPAN: 285-090-11592 |
+HOUSESITE: 275,600 ACRES: 0.98 R1 NS |GRAND LIST 2,777.00 2,777.00
+----------------------------------------------------------------
+GAUDETTE CATHERINE T | MUNICIPAL HOMESTEAD NONHOMESTEAD
+";
+
+        let (excerpt, matched) = excerpt(
+            DocumentKind::GrandList,
+            text,
+            None,
+            Some("1224 Marsh Family Rd Hartford, VT 05001"),
+        );
+
+        assert!(matched);
+        assert!(excerpt.contains("GAUDET JESSICA A"));
+        assert!(excerpt.contains("911 ADDR: 1224 MARSH FAMILY ROAD"));
+        assert!(!excerpt.contains("--- page 366 ---"));
+    }
+
+    #[test]
     fn the_house_number_matches_only_as_a_word() {
         let lines = ["TOTAL 1048,700", "40 TEST ROAD"];
         let tokens = match_tokens(None, Some("40 TEST ROAD"));
 
-        assert_eq!(matching_lines(&lines, &tokens.address), vec![1]);
+        assert_eq!(matching_address_lines(&lines, &tokens.address), vec![1]);
     }
 
     #[test]
-    fn no_match_takes_the_first_twenty_lines() {
+    fn no_match_yields_no_excerpt() {
         let text = (1..=30)
             .map(|index| format!("ROW {index:02}"))
             .collect::<Vec<_>>()
@@ -454,13 +459,11 @@ ROW 05
         );
 
         assert!(!matched);
-        assert_eq!(excerpt.lines().count(), 20);
-        assert!(excerpt.starts_with("ROW 01"));
-        assert!(excerpt.ends_with("ROW 20"));
+        assert!(excerpt.is_empty());
     }
 
     #[test]
-    fn tax_rates_use_the_first_twenty_four_lines() {
+    fn tax_rates_without_a_token_yield_no_excerpt() {
         let text = (1..=30)
             .map(|index| format!("RATE {index:02}"))
             .collect::<Vec<_>>()
@@ -473,14 +476,12 @@ ROW 05
             Some("999 NOPE LN"),
         );
 
-        assert!(matched);
-        assert_eq!(excerpt.lines().count(), 24);
-        assert!(excerpt.starts_with("RATE 01"));
-        assert!(excerpt.ends_with("RATE 24"));
+        assert!(!matched);
+        assert!(excerpt.is_empty());
     }
 
     #[test]
-    fn warrant_dollar_lines_are_selected() {
+    fn warrant_without_a_token_yields_no_excerpt() {
         let text = "\
 Book 142 Page 18
 NOTICE
@@ -497,8 +498,8 @@ Gamma
             Some("999 NOPE LN"),
         );
 
-        assert!(excerpt.contains("$1,234.56"));
         assert!(!matched);
+        assert!(excerpt.is_empty());
     }
 
     #[test]
@@ -523,7 +524,7 @@ ROW 12
         assert!(matched);
         assert_eq!(
             excerpt,
-            "ROW 03\nROW 04\nSMITH ONE\nSMITH TWO\nROW 07\nROW 08\nROW 09"
+            "ROW 01\nROW 02\nROW 03\nROW 04\nSMITH ONE\nSMITH TWO\nROW 07\nROW 08\nROW 09\nROW 10\nROW 11\nROW 12"
         );
     }
 

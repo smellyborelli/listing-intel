@@ -2958,6 +2958,7 @@ mod tests {
             "the town text did not follow the town data"
         );
         assert!(markdown.contains("### Grand list"));
+        assert!(markdown.contains("Source: records/town/text/. 1 text files; 1 matched; 1 shown."));
         assert!(markdown.contains("```text\nSMITH JOHN 1 TEST ROAD 250000\n```"));
         assert!(
             markdown.contains("Full text: records/town/text/grand-list.txt (4 lines, matched)")
@@ -2971,7 +2972,7 @@ mod tests {
             label: "Town document note".to_string(),
             file: "records/town/text/note.txt".to_string(),
             excerpt: "<script>alert(\"x\") & 'y'</script>".to_string(),
-            matched: false,
+            matched: true,
             lines: 2,
         }];
 
@@ -2983,7 +2984,46 @@ mod tests {
         );
         assert!(html.contains("<h3>Town document note</h3>"));
         assert!(html.contains("<pre>"));
-        assert!(html.contains("Full text: records/town/text/note.txt (2 lines, no match)"));
+        assert!(html.contains("Full text: records/town/text/note.txt (2 lines, matched)"));
+    }
+
+    #[test]
+    fn unmatched_town_text_is_not_shown() {
+        let mut data = data();
+        data.town_text = vec![
+            town_text(),
+            TownText {
+                label: "Town document zoning".to_string(),
+                file: "records/town/text/zoning.txt".to_string(),
+                excerpt: "I\nI\nI".to_string(),
+                matched: false,
+                lines: 3,
+            },
+        ];
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("### Grand list"));
+        assert!(!markdown.contains("Town document zoning"));
+        assert!(!html.contains("Town document zoning"));
+        assert!(markdown.contains("Source: records/town/text/. 2 text files; 1 matched; 1 shown."));
+        assert!(html.contains("Source: records/town/text/. 2 text files; 1 matched; 1 shown."));
+    }
+
+    #[test]
+    fn no_matched_town_text_omits_the_section() {
+        let mut data = data();
+        data.town_text = vec![TownText {
+            label: "Town document zoning".to_string(),
+            file: "records/town/text/zoning.txt".to_string(),
+            excerpt: "I\nI\nI".to_string(),
+            matched: false,
+            lines: 3,
+        }];
+
+        assert!(!markdown::render(&data).contains("## Town documents (text)"));
+        assert!(!html::render(&data).contains("Town documents (text)"));
     }
 
     #[test]

@@ -431,43 +431,35 @@ fn section_town_text(out: &mut String, data: &ReportData) {
         return;
     }
     let total = data.town_text.len();
-    let matched_warrants = data
+    let matched = data
         .town_text
         .iter()
-        .filter(|document| document.label.starts_with("Tax warrant") && document.matched)
+        .filter(|document| document.matched)
         .count();
     let mut documents: Vec<&crate::report::TownText> = data.town_text.iter().collect();
     documents.sort_by_key(|document| town_text_priority(&document.label));
     let documents: Vec<&crate::report::TownText> = documents
         .into_iter()
-        .filter(|document| !document.label.starts_with("Tax warrant") || document.matched)
+        .filter(|document| document.matched)
         .collect();
     if documents.is_empty() {
         return;
     }
+    let shown = documents.len();
 
     out.push_str("<h2>Town documents (text)</h2>\n");
-    let summary = if matched_warrants > 0 {
-        format!(
-            "Source: records/town/text/. {total} text files; {matched_warrants} warrant pages matched."
-        )
-    } else {
-        format!("Source: records/town/text/. {total} text files.")
-    };
+    let summary = format!(
+        "Source: records/town/text/. {total} text files; {matched} matched; {shown} shown."
+    );
     let _ = writeln!(out, "<p class=\"meta\">{}</p>", esc(&summary));
     for document in documents {
         let _ = writeln!(out, "<h3>{}</h3>", esc(&document.label));
         let _ = writeln!(out, "<pre>{}</pre>", esc(&document.excerpt));
         let _ = writeln!(
             out,
-            "<p class=\"meta\">Full text: {} ({} lines, {})</p>",
+            "<p class=\"meta\">Full text: {} ({} lines, matched)</p>",
             esc(&document.file),
-            document.lines,
-            if document.matched {
-                "matched"
-            } else {
-                "no match"
-            }
+            document.lines
         );
     }
 }
