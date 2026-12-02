@@ -39,6 +39,8 @@ pub struct RecordFacts {
     /// the grand list prints when the rate is not in the pack.
     pub tax: Option<f64>,
     pub tax_rate: Option<f64>,
+    /// The non-resident rate when the rate document lists both classes.
+    pub tax_rate_nonresident: Option<f64>,
     pub tax_class: Option<String>,
     pub tax_fy: Option<i32>,
     /// The tax column on the grand-list row, used only when no rate is known.
@@ -201,7 +203,10 @@ pub fn collect_record_facts(dir: &Path, address_hint: Option<&str>) -> Option<Re
     }
     if let Some(rate) = best_rate {
         facts.tax_rate = rate.rate;
-        facts.tax_class = Some(rate.class.to_string());
+        facts.tax_rate_nonresident = rate.nonresident;
+        // The rate document names a rate, not the parcel. The class comes only
+        // from a grand-list CAT or HMSTD marker, so it stays whatever the
+        // grand-list text set.
         facts.tax_fy = rate.fy;
         if let Some(assessed) = facts.assessed.filter(|value| *value > 0)
             && let Some(rate_value) = facts.tax_rate
@@ -213,10 +218,9 @@ pub fn collect_record_facts(dir: &Path, address_hint: Option<&str>) -> Option<Re
     if facts.tax.is_none()
         && let Some(total) = facts.grand_list_tax
     {
+        // The column is a tax, not a class: leave `tax_class` to a CAT or
+        // HMSTD marker.
         facts.tax = Some(total);
-        if facts.tax_class.is_none() {
-            facts.tax_class = Some("grand list".to_string());
-        }
     }
 
     if facts.is_empty() { None } else { Some(facts) }
@@ -402,14 +406,15 @@ pub fn parse_grand_list_text(
         if !line.to_ascii_lowercase().contains("span:") {
             continue;
         }
-        let start = index.saturating_sub(12);
-        let end = (index + 8).min(lines.len());
+        let start = block_start(&lines, index);
+        let end = block_end(&lines, index);
         let group = &lines[start..end];
-        let score = group_score(group, address_hint, owner_hint, span_hint);
+        let anchor = index - start;
+        let score = group_score(group, anchor, address_hint, owner_hint, span_hint);
         if score <= 0 && (address_hint.is_some() || owner_hint.is_some() || span_hint.is_some()) {
             continue;
         }
-        let facts = facts_from_group(group);
+        let facts = facts_from_group(group, anchor);
         if facts.span.is_none() && facts.assessed.is_none() {
             continue;
         }
@@ -424,10 +429,49 @@ pub fn parse_grand_list_text(
     best.map(|(_, facts)| facts)
 }
 
+/// A dashed rule between parcels in a printed grand list.
+fn is_block_separator(line: &str) -> bool {
+    line.trim()
+        .chars()
+        .filter(|character| *character == '-')
+        .count()
+        >= 10
+}
+
+/// The parcel block starts after the last separator above the SPAN line.
+///
+/// A block is one parcel: the owner and total value sit above the SPAN, the
+/// acreage tail below it. A short block is only a few lines, so the old fixed
+/// look-back reached into the parcel above; the separator keeps the block to
+/// its own rows.
+fn block_start(lines: &[String], span_index: usize) -> usize {
+    let lookback = span_index.saturating_sub(30);
+    for index in (lookback..span_index).rev() {
+        if is_block_separator(&lines[index]) {
+            return index + 1;
+        }
+    }
+    span_index.saturating_sub(12)
+}
+
+/// The block ends at the first separator at or after the SPAN line.
+fn block_end(lines: &[String], span_index: usize) -> usize {
+    lines
+        .iter()
+        .enumerate()
+        .skip(span_index)
+        .find(|(_, line)| is_block_separator(line))
+        .map(|(index, _)| index)
+        .unwrap_or_else(|| (span_index + 8).min(lines.len()))
+}
+
 /// A tax rate read from the town rate text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedRate {
+    /// The resident rate when the document lists one, else the single rate.
     pub rate: Option<f64>,
+    /// The non-resident rate when the document lists both classes.
+    pub nonresident: Option<f64>,
     pub class: &'static str,
     pub fy: Option<i32>,
 }
@@ -508,50 +552,62 @@ pub fn parse_tax_rate_text(text: &str) -> Option<ParsedRate> {
         (None, None, Some(value)) => (Some(value), "unknown"),
         (None, None, None) => return None,
     };
-    Some(ParsedRate { rate, class, fy })
+    // The second rate is exposed only when the document lists both classes;
+    // a lone non-resident rate already fills `rate`.
+    let nonresident = if resident.is_some() {
+        nonresident
+    } else {
+        None
+    };
+    Some(ParsedRate {
+        rate,
+        nonresident,
+        class,
+        fy,
+    })
 }
 
-fn facts_from_group(group: &[String]) -> RecordFacts {
+/// Read the parcel fields from one block. `anchor` is the SPAN line inside the
+/// block; the fields above it and the tail below it belong to that parcel only.
+fn facts_from_group(group: &[String], anchor: usize) -> RecordFacts {
     let mut facts = RecordFacts {
         grand_list_source: true,
         ..RecordFacts::default()
     };
-    let Some(span_index) = group
-        .iter()
-        .position(|line| line.to_ascii_lowercase().contains("span:"))
-    else {
+    let Some(span_line) = group.get(anchor) else {
         return facts;
     };
+    if !span_line.to_ascii_lowercase().contains("span:") {
+        return facts;
+    }
 
-    let span_line = &group[span_index];
     facts.span = value_after_colon(span_line, "span").and_then(|value| normalize_span(&value));
 
     // The parcel fields sit above the SPAN line; the tax and acreage columns
-    // sit on or below it. The nearest line to the SPAN wins, so a record that
-    // leaks into the window cannot supply another parcel's value.
-    facts.address = group[..=span_index]
+    // sit on or below it. The nearest line to the anchor wins.
+    facts.address = group[..=anchor]
         .iter()
         .rev()
         .find(|line| is_address_line(line))
         .and_then(|line| {
             value_after_colon(line, "addr").or_else(|| value_after_colon(line, "address"))
         });
-    facts.tax_map = group[..=span_index]
+    facts.tax_map = group[..=anchor]
         .iter()
         .rev()
         .find(|line| line.to_ascii_lowercase().contains("tax map"))
         .and_then(|line| value_after_colon(line, "tax map"));
-    facts.owner = owner_before(group, span_index);
-    facts.assessed = group[..=span_index]
+    facts.owner = owner_before(group, anchor);
+    facts.assessed = group[..=anchor]
         .iter()
         .rev()
         .find_map(|line| group_money(std::slice::from_ref(line), &ASSESSED_LABELS));
 
-    facts.acres = group[span_index..]
+    facts.acres = group[anchor..]
         .iter()
         .find_map(|line| group_number(std::slice::from_ref(line), "acres:"))
         .or_else(|| group_number(group, "acres:"));
-    facts.grand_list_tax = group[span_index..]
+    facts.grand_list_tax = group[anchor..]
         .iter()
         .find_map(|line| grand_list_tax(std::slice::from_ref(line)))
         .or_else(|| grand_list_tax(group));
@@ -569,6 +625,7 @@ fn is_address_line(line: &str) -> bool {
 
 fn group_score(
     group: &[String],
+    anchor: usize,
     address_hint: Option<&str>,
     owner_hint: Option<&str>,
     span_hint: Option<&str>,
@@ -576,7 +633,10 @@ fn group_score(
     let mut score = 0;
     let joined = group.join("\n");
     if let Some(span) = span_hint
-        && let Some(group_span) = group_span(group)
+        && let Some(group_span) = group
+            .get(anchor)
+            .and_then(|line| value_after_colon(line, "span"))
+            .and_then(|value| normalize_span(&value))
         && normalize_span(span).as_deref() == Some(group_span.as_str())
     {
         score += 5;
@@ -596,16 +656,6 @@ fn group_score(
         score += 1;
     }
     score
-}
-
-fn group_span(group: &[String]) -> Option<String> {
-    group.iter().find_map(|line| {
-        line.to_ascii_lowercase()
-            .contains("span:")
-            .then(|| value_after_colon(line, "span"))
-            .flatten()
-            .and_then(|value| normalize_span(&value))
-    })
 }
 
 /// The owner line nearest above the SPAN line. That is the current parcel's
@@ -697,16 +747,35 @@ fn grand_list_tax(group: &[String]) -> Option<f64> {
     None
 }
 
+/// The parcel class from the grand-list row, when the row marks it.
+///
+/// Only an explicit `CAT 1`/`CAT 2` or `HMSTD FILED` counts. The column header
+/// `HOMESTEAD NONHOMESTEAD` sits on every row and says nothing about the
+/// parcel, and the 2026 state file drops the CAT column.
 fn group_class(group: &[String]) -> Option<String> {
     for line in group {
         let lower = line.to_ascii_lowercase();
-        if lower.contains("nonhomestead") && !lower.contains("homestead ")
-            || lower.contains("non-homestead")
-        {
-            return Some("nonresident".to_string());
-        }
-        if lower.contains("homestead") {
+        if lower.contains("hmstd") {
             return Some("resident".to_string());
+        }
+        let words: Vec<&str> = lower
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        for (index, word) in words.iter().enumerate() {
+            let Some(value) = word.strip_prefix("cat") else {
+                continue;
+            };
+            match value {
+                "1" => return Some("nonresident".to_string()),
+                "2" => return Some("resident".to_string()),
+                "" => match words.get(index + 1).copied() {
+                    Some("1") => return Some("nonresident".to_string()),
+                    Some("2") => return Some("resident".to_string()),
+                    _ => {}
+                },
+                _ => {}
+            }
         }
     }
     None
@@ -1217,6 +1286,47 @@ SALE PRICE: 200,000 |
 ----------------------------------------------------------------
 ";
 
+    /// The short block layout of a printed grand list: owner lines, street,
+    /// total, city, LOCA, description, SPAN, housesite, dashed rule.
+    const GRAND_LIST_SHORT_BLOCKS: &str = "\
+--- page 1 ---
+SAMPLE TOWN 2026 GRAND LIST
+----------------------------------------------------------------
+NORTHGATE E FAMILY TRUST
+NORTHGATE CLARK E
+1200 SAMPLE HOLLOW ROAD
+TOTAL REAL 185,600
+SAMPLE VT 05068
+LOCA: 01-1001
+PROP DESC: 101 1 FAMILY
+PARCEL ID: 1001/ SPAN: 999-999-10001
+HOUSESITE: 100,000 ACRES: 2.00
+----------------------------------------------------------------
+QUARRY LILLA M NORTHGATE
+QUARRY LUCINDA MILNE
+4088 VT RT 14
+TOTAL REAL 269,600
+SAMPLE VT 05068
+LOCA: 02-2002
+PROP DESC: 101 1 FAMILY
+PARCEL ID: 2002/ SPAN: 999-999-10002
+HOUSESITE: 240,000 ACRES: 3.00
+----------------------------------------------------------------
+";
+
+    const GRAND_LIST_CLASS: &str = "\
+----------------------------------------------------------------
+SAMPLE OWNER ONE
+1 TEST ROAD
+TOTAL REAL 250,000
+SAMPLE VT 05068
+CAT 2
+PROP DESC: 101 1 FAMILY
+PARCEL ID: 1001/ SPAN: 999-999-10001
+HOUSESITE: 200,000 ACRES: 1.00
+----------------------------------------------------------------
+";
+
     const TAX_RATES: &str = "\
 FY2026 Tax Rates
 Resident: 1.0000
@@ -1319,6 +1429,57 @@ set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333\
     }
 
     #[test]
+    fn a_short_grand_list_block_reads_only_its_own_parcel() {
+        let facts = parse_grand_list_text(
+            GRAND_LIST_SHORT_BLOCKS,
+            Some("4088 VT Route 14, Sample, VT 05068"),
+            None,
+            None,
+        )
+        .expect("grand list facts");
+
+        // The nearest owner line of the subject block, not the parcel above.
+        assert_eq!(facts.owner.as_deref(), Some("QUARRY LUCINDA MILNE"));
+        assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
+        assert_eq!(facts.assessed, Some(269_600));
+    }
+
+    #[test]
+    fn the_class_comes_only_from_a_grand_list_cat_or_hmstd_marker() {
+        let cat_two = parse_grand_list_text(GRAND_LIST_CLASS, None, None, None).expect("facts");
+        assert_eq!(cat_two.tax_class.as_deref(), Some("resident"));
+
+        let cat_one = GRAND_LIST_CLASS.replace("CAT 2", "CAT 1");
+        let cat_one = parse_grand_list_text(&cat_one, None, None, None).expect("facts");
+        assert_eq!(cat_one.tax_class.as_deref(), Some("nonresident"));
+
+        let hmstd = GRAND_LIST_CLASS.replace("CAT 2", "HMSTD FILED");
+        let hmstd = parse_grand_list_text(&hmstd, None, None, None).expect("facts");
+        assert_eq!(hmstd.tax_class.as_deref(), Some("resident"));
+
+        // The column header alone is not a class.
+        let header = GRAND_LIST_CLASS.replace("CAT 2", "MUNICIPAL HOMESTEAD NONHOMESTEAD");
+        let header = parse_grand_list_text(&header, None, None, None).expect("facts");
+        assert_eq!(header.tax_class, None);
+    }
+
+    #[test]
+    fn the_rate_document_does_not_set_the_parcel_class() {
+        let dir = temp_dir("rate-class");
+        fs::create_dir_all(dir.join("town/text")).unwrap();
+        fs::write(dir.join("town/text/grand-list.txt"), GRAND_LIST).unwrap();
+        fs::write(dir.join("town/text/tax-rates.txt"), TAX_RATES).unwrap();
+
+        let facts = collect_record_facts(&dir, None).expect("facts");
+
+        assert_eq!(facts.tax_class, None);
+        assert_eq!(facts.tax_rate, Some(1.0));
+        assert_eq!(facts.tax_rate_nonresident, Some(0.9));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_grand_list_group_scores_the_span_and_owner() {
         let facts = parse_grand_list_text(
             GRAND_LIST,
@@ -1346,8 +1507,10 @@ set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333\
 
         assert_eq!(facts.assessed, Some(277_700));
         assert_eq!(facts.tax_rate, Some(1.0));
+        assert_eq!(facts.tax_rate_nonresident, Some(0.9));
         assert_eq!(facts.tax, Some(2_777.0));
-        assert_eq!(facts.tax_class.as_deref(), Some("resident"));
+        // The rate document names rates, not the parcel's class.
+        assert_eq!(facts.tax_class, None);
         assert_eq!(facts.last_sale_price, Some(250_000));
         let _ = fs::remove_dir_all(dir);
     }
@@ -1361,7 +1524,8 @@ set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333\
         let facts = collect_record_facts(&dir, None).expect("facts");
 
         assert_eq!(facts.tax, Some(2_777.0));
-        assert_eq!(facts.tax_class.as_deref(), Some("resident"));
+        // The row's HOMESTEAD column header is not a class marker.
+        assert_eq!(facts.tax_class, None);
 
         let _ = fs::remove_dir_all(dir);
     }

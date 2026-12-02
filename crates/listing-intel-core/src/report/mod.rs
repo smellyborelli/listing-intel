@@ -42,6 +42,7 @@ use crate::town::TownRecord;
 use crate::town::assessor::AssessorCard;
 use crate::town::deed::DeedReport;
 use crate::town::permits::PermitReport;
+use crate::town::tax::annual_estimate;
 use crate::types::{MarketGap, MarketPoint, MarketReport, Parcel, Transfer};
 
 /// The date the local build-cost worksheet figures were read.
@@ -1206,6 +1207,17 @@ fn deal_assessed(data: &ReportData) -> (String, String) {
             sources.push(records.parcel_source());
         }
     }
+    // VCGI carries the prior year. The row names the reappraisal delta, so
+    // print it whenever the grand list and VCGI disagree.
+    if let Some(current) = current
+        && let Some(prior) = data.parcel.as_ref().and_then(|parcel| parcel.total_value)
+        && prior > 0
+        && current != prior
+    {
+        parts.push(format!("prior ${}", money(prior)));
+        let delta = (current - prior) as f64 / prior as f64 * 100.0;
+        parts.push(format!("delta {delta:+.1}%"));
+    }
     if let Some(value) = building {
         parts.push(format!("building ${}", money(value)));
         if data.requested_building_value.is_some() {
@@ -1246,18 +1258,32 @@ fn deal_tax_fallback(data: &ReportData) -> (String, String) {
     let Some(tax) = facts.tax else {
         return (NOT_IN_PACK.to_string(), String::new());
     };
+    let fy = facts
+        .tax_fy
+        .map(|fy| format!("FY{fy} "))
+        .unwrap_or_default();
+    // The 2026 grand list carries no class. With both rates in hand and no
+    // class marker, show both estimates rather than guess the parcel's class.
+    if facts.tax_class.is_none()
+        && let (Some(resident), Some(nonresident), Some(assessed)) =
+            (facts.tax_rate, facts.tax_rate_nonresident, facts.assessed)
+    {
+        let resident_tax = annual_estimate(assessed, resident);
+        let nonresident_tax = annual_estimate(assessed, nonresident);
+        let value = format!(
+            "{fy}resident estimate {} at rate {resident:.4}; \
+nonresident estimate {} at rate {nonresident:.4}",
+            money_float(Some(resident_tax)),
+            money_float(Some(nonresident_tax))
+        );
+        return (value, facts.tax_source().to_string());
+    }
     let class = facts.tax_class.as_deref().unwrap_or("unknown");
     let value = match facts.tax_rate {
-        Some(rate) => {
-            let fy = facts
-                .tax_fy
-                .map(|fy| format!("FY{fy} "))
-                .unwrap_or_default();
-            format!(
-                "{fy}{class} estimate {} at rate {rate:.4}",
-                money_float(Some(tax))
-            )
-        }
+        Some(rate) => format!(
+            "{fy}{class} estimate {} at rate {rate:.4}",
+            money_float(Some(tax))
+        ),
         None => format!("grand list {}", money_float(Some(tax))),
     };
     (value, facts.tax_source().to_string())
@@ -2842,6 +2868,82 @@ mod tests {
         assert!(rows.iter().any(|row| row[0].starts_with("Address")));
         assert!(!rows.iter().any(|row| row[0].starts_with("Assessed")));
         assert!(!rows.iter().any(|row| row[0].starts_with("Permits")));
+    }
+
+    fn records_facts() -> RecordFacts {
+        RecordFacts {
+            assessed: Some(269_600),
+            tax: Some(4_683.49),
+            tax_rate: Some(1.7372),
+            tax_rate_nonresident: Some(1.9333),
+            tax_fy: Some(2026),
+            grand_list_source: true,
+            ..RecordFacts::default()
+        }
+    }
+
+    #[test]
+    fn the_records_assessed_row_prints_the_vcgi_prior_and_delta() {
+        let mut data = data();
+        data.parcel.as_mut().unwrap().total_value = Some(121_800);
+        data.records_facts = Some(records_facts());
+
+        let (value, source) = deal_assessed(&data);
+
+        assert_eq!(value, "current $269,600; prior $121,800; delta +121.3%");
+        assert_eq!(source, GRAND_LIST_RECORD_SOURCE);
+    }
+
+    #[test]
+    fn the_records_assessed_row_omits_a_prior_that_matches_or_is_absent() {
+        let mut without_parcel = data();
+        without_parcel.parcel = None;
+        without_parcel.records_facts = Some(records_facts());
+        assert_eq!(deal_assessed(&without_parcel).0, "current $269,600");
+
+        let mut matching = data();
+        matching.parcel.as_mut().unwrap().total_value = Some(269_600);
+        matching.records_facts = Some(records_facts());
+        assert_eq!(deal_assessed(&matching).0, "current $269,600");
+    }
+
+    #[test]
+    fn the_records_tax_row_prints_both_classes_when_no_class_is_known() {
+        let mut data = data();
+        data.records_facts = Some(records_facts());
+
+        let (value, source) = deal_tax(&data);
+
+        assert_eq!(
+            value,
+            "FY2026 resident estimate $4,683.49 at rate 1.7372; \
+nonresident estimate $5,212.18 at rate 1.9333"
+        );
+        assert_eq!(source, GRAND_LIST_RECORD_SOURCE);
+    }
+
+    #[test]
+    fn the_records_tax_row_keeps_the_single_class_wording() {
+        let mut classed = records_facts();
+        classed.tax_class = Some("resident".to_string());
+
+        let mut classed_data = data();
+        classed_data.records_facts = Some(classed);
+        assert_eq!(
+            deal_tax(&classed_data).0,
+            "FY2026 resident estimate $4,683.49 at rate 1.7372"
+        );
+
+        // One rate only: the single-rate wording, with no class marker.
+        let mut one_rate = records_facts();
+        one_rate.tax_rate_nonresident = None;
+
+        let mut one_rate_data = data();
+        one_rate_data.records_facts = Some(one_rate);
+        assert_eq!(
+            deal_tax(&one_rate_data).0,
+            "FY2026 unknown estimate $4,683.49 at rate 1.7372"
+        );
     }
 
     #[test]
