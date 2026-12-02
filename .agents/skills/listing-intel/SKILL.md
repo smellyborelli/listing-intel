@@ -52,16 +52,23 @@ export. Steps are in `## CMA`; the files stay local.
 
 ```sh
 cd ~/.agents/skills/listing-intel
-bin/listing-intel report --address "<address>" --desktop
+bin/listing-intel report --address "<address>" --desktop \
+  [--sqft <living area>] [--list-price <price>] [--year <year>] \
+  [--beds <n>] [--baths <n>]
 bin/listing-intel cards --address "<address>"
 ```
+
+Pass the listing values the listing page gives (`--sqft`, `--list-price`,
+`--year`, `--beds`, `--baths`). The Build table uses them and prints only the
+known rows.
 
 The report's last line is `Pack: <path>`. Open that folder. Read the sections
 that exist in `report.md`; empty sections are omitted. Do not read the full
 text files, the OCR text, or the PDFs.
 
-The first report is the public record. If no MLS export was passed, end it with
-the Full CMA block and ask for the two CSVs.
+The first report is the public record. If no MLS export was passed, the chat
+answer ends with the Full CMA block and asks for the two CSVs; the report does
+not carry instructions.
 
 ## Records
 

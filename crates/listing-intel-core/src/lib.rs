@@ -85,7 +85,7 @@ mod tests {
     use super::version;
 
     #[test]
-    fn version_is_0_5_3() {
-        assert_eq!(version(), "0.5.3");
+    fn version_is_0_5_4() {
+        assert_eq!(version(), "0.5.4");
     }
 }

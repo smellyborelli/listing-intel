@@ -163,6 +163,18 @@ enum Command {
         /// Living area for the build cost stack.
         #[arg(long)]
         sqft: Option<u32>,
+        /// List price in dollars, copied from the MLS or listing page.
+        #[arg(long)]
+        list_price: Option<i64>,
+        /// Year built, copied from the MLS or listing page.
+        #[arg(long)]
+        year: Option<i64>,
+        /// Bedrooms, copied from the MLS or listing page.
+        #[arg(long)]
+        beds: Option<f64>,
+        /// Bathrooms, copied from the MLS or listing page.
+        #[arg(long)]
+        baths: Option<f64>,
         /// builder_grade, production, custom, timber, or modular. Adds the
         /// new-construction stack; needs --sqft.
         #[arg(long)]
@@ -312,6 +324,10 @@ fn run(cli: Cli) -> Result<()> {
             rentals_csv,
             subject_sqft,
             sqft,
+            list_price,
+            year,
+            beds,
+            baths,
             tier,
             ptt_year,
             assessor_paste,
@@ -336,6 +352,10 @@ fn run(cli: Cli) -> Result<()> {
             rentals_csv,
             subject_sqft,
             sqft,
+            list_price,
+            year,
+            beds,
+            baths,
             tier,
             ptt_year,
             assessor_paste,
@@ -549,5 +569,49 @@ fn run_doctor(full: bool) -> Result<()> {
             passed,
             checks.len()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_parses_the_listing_fact_flags() {
+        let cli = Cli::try_parse_from([
+            "listing-intel",
+            "report",
+            "--address",
+            "10523 Route 12",
+            "--sqft",
+            "1988",
+            "--list-price",
+            "275000",
+            "--year",
+            "1969",
+            "--beds",
+            "3",
+            "--baths",
+            "2",
+        ])
+        .expect("listing flags parse");
+
+        match cli.command {
+            Command::Report {
+                sqft,
+                list_price,
+                year,
+                beds,
+                baths,
+                ..
+            } => {
+                assert_eq!(sqft, Some(1988));
+                assert_eq!(list_price, Some(275_000));
+                assert_eq!(year, Some(1969));
+                assert_eq!(beds, Some(3.0));
+                assert_eq!(baths, Some(2.0));
+            }
+            other => panic!("expected report, got {other:?}"),
+        }
     }
 }

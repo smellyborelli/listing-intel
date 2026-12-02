@@ -116,6 +116,16 @@ pub struct ReportData {
     /// The living area passed on `--sqft`, even when no cost stack was built.
     /// It is a lower-priority source for the existing-building table.
     pub requested_sqft: Option<u32>,
+    /// The listing facts the agent passed on the command line. They fill the
+    /// existing-building table with source `requested`.
+    #[serde(default)]
+    pub requested_list_price: Option<i64>,
+    #[serde(default)]
+    pub requested_year: Option<i64>,
+    #[serde(default)]
+    pub requested_beds: Option<f64>,
+    #[serde(default)]
+    pub requested_baths: Option<f64>,
     pub flood: Option<FloodReport>,
     /// Notes under numbered checklist items: what was checked offline and what
     /// still needs a person. Keyed by item number.
@@ -1243,55 +1253,60 @@ fn deal_records(data: &ReportData) -> String {
 ///
 /// Source priority follows the pack: the assessor card, then the value the
 /// caller passed, then the MLS subject row. A figure that no source supplies is
-/// `not reported`; it is never zero.
+/// omitted; it is never zero and never a `not reported` row.
 pub(crate) fn existing_building(data: &ReportData) -> (Vec<Vec<String>>, bool) {
-    const NOT_REPORTED: &str = "not reported";
-
     let living_area = existing_living_area(data);
     let year = existing_year(data);
     let beds_baths = existing_beds_baths(data);
     let lot = existing_lot(data);
-    let last_sale = living_area.and_then(|(area, _)| existing_last_sale_per_sqft(data, area));
-    let list = living_area.and_then(|(area, _)| existing_list_per_sqft(data, area));
+    let last_sale_price = existing_last_sale_price(data);
+    let list_price = existing_list_price(data);
+    let last_sale = living_area.and_then(|(area, _)| {
+        last_sale_price.map(|(price, source)| (money_float(Some(price / area)), source))
+    });
+    let list = living_area.and_then(|(area, _)| {
+        list_price.map(|(price, source)| (money_float(Some(price / area)), source))
+    });
     let assessed = living_area.and_then(|(area, _)| existing_assessed_per_sqft(data, area));
     let split = existing_assessed_split(data);
 
     let present = living_area.is_some()
         || year.is_some()
         || beds_baths.is_some()
-        || last_sale.is_some()
-        || list.is_some();
+        || last_sale_price.is_some()
+        || list_price.is_some();
 
-    let row = |item: &str, value: Option<(String, &str)>| match value {
-        Some((value, source)) => vec![item.to_string(), value, source.to_string()],
-        None => vec![
-            item.to_string(),
-            NOT_REPORTED.to_string(),
-            NOT_REPORTED.to_string(),
-        ],
-    };
-
-    let rows = vec![
-        row(
-            "Living area",
-            living_area.map(|(area, source)| (sqft_label(area), source)),
-        ),
-        row(
-            "Year built",
-            year.map(|(year, source)| (year.to_string(), source)),
-        ),
-        row("Beds / baths", beds_baths),
-        row(
-            "Lot",
-            lot.map(|(acres, source)| (acre_label(acres), source)),
-        ),
-        row("Last sale $/sqft", last_sale),
-        row("List $/sqft", list),
-        row("Assessed $/sqft", assessed),
-        row("Assessed building / land", split),
-    ];
+    let mut rows = Vec::new();
+    if let Some((area, source)) = living_area {
+        rows.push(item_row("Living area", sqft_label(area), source));
+    }
+    if let Some((year, source)) = year {
+        rows.push(item_row("Year built", year.to_string(), source));
+    }
+    if let Some((value, source)) = beds_baths {
+        rows.push(item_row("Beds / baths", value, source));
+    }
+    if let Some((acres, source)) = lot {
+        rows.push(item_row("Lot", acre_label(acres), source));
+    }
+    if let Some((value, source)) = last_sale {
+        rows.push(item_row("Last sale $/sqft", value, source));
+    }
+    if let Some((value, source)) = list {
+        rows.push(item_row("List $/sqft", value, source));
+    }
+    if let Some((value, source)) = assessed {
+        rows.push(item_row("Assessed $/sqft", value, source));
+    }
+    if let Some((value, source)) = split {
+        rows.push(item_row("Assessed building / land", value, source));
+    }
 
     (rows, present)
+}
+
+fn item_row(item: &str, value: String, source: &str) -> Vec<String> {
+    vec![item.to_string(), value, source.to_string()]
 }
 
 fn existing_living_area(data: &ReportData) -> Option<(f64, &'static str)> {
@@ -1323,6 +1338,9 @@ fn existing_year(data: &ReportData) -> Option<(i64, &'static str)> {
     {
         return Some((year, "VGSI"));
     }
+    if let Some(year) = data.requested_year.filter(|year| *year > 0) {
+        return Some((year, "requested"));
+    }
     data.comps
         .as_ref()
         .and_then(|comps| comps.subject.as_ref())
@@ -1339,40 +1357,31 @@ fn existing_beds_baths(data: &ReportData) -> Option<(String, &'static str)> {
             (None, Some(half)) => Some(half as f64 * 0.5),
             (None, None) => None,
         };
-        if card.bedrooms.is_some() || baths.is_some() {
-            return Some((
-                format!(
-                    "{} / {}",
-                    card.bedrooms
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "not reported".to_string()),
-                    baths
-                        .map(trim_number)
-                        .unwrap_or_else(|| "not reported".to_string())
-                ),
-                "VGSI",
-            ));
+        if let Some(value) = beds_baths_label(card.bedrooms.map(|value| value as f64), baths) {
+            return Some((value, "VGSI"));
         }
+    }
+    if let Some(value) = beds_baths_label(data.requested_beds, data.requested_baths) {
+        return Some((value, "requested"));
     }
     let subject = data.comps.as_ref().and_then(|comps| comps.subject.as_ref());
     let (beds, baths) = match subject {
         Some(subject) => (subject.comp.beds, subject.comp.baths),
         None => (None, None),
     };
+    beds_baths_label(beds, baths).map(|value| (value, "MLS"))
+}
+
+fn beds_baths_label(beds: Option<f64>, baths: Option<f64>) -> Option<String> {
     if beds.is_none() && baths.is_none() {
         return None;
     }
-    Some((
-        format!(
-            "{} / {}",
-            beds.map(trim_number)
-                .unwrap_or_else(|| "not reported".to_string()),
-            baths
-                .map(trim_number)
-                .unwrap_or_else(|| "not reported".to_string())
-        ),
-        "MLS",
-    ))
+    let values: Vec<String> = [beds, baths]
+        .into_iter()
+        .flatten()
+        .map(trim_number)
+        .collect();
+    Some(values.join(" / "))
 }
 
 fn existing_lot(data: &ReportData) -> Option<(f64, &'static str)> {
@@ -1385,10 +1394,7 @@ fn existing_lot(data: &ReportData) -> Option<(f64, &'static str)> {
         .map(|acres| (acres, "VGSI"))
 }
 
-fn existing_last_sale_per_sqft(
-    data: &ReportData,
-    living_area: f64,
-) -> Option<(String, &'static str)> {
+fn existing_last_sale_price(data: &ReportData) -> Option<(f64, &'static str)> {
     let transfer = data
         .transfers
         .iter()
@@ -1400,36 +1406,32 @@ fn existing_last_sale_per_sqft(
     } else {
         "VCGI"
     };
-    Some((money_float(Some(price / living_area)), source))
+    Some((price, source))
 }
 
-fn existing_list_per_sqft(data: &ReportData, living_area: f64) -> Option<(String, &'static str)> {
-    let list_price = data
-        .comps
+fn existing_list_price(data: &ReportData) -> Option<(f64, &'static str)> {
+    if let Some(price) = data.requested_list_price.filter(|price| *price > 0) {
+        return Some((price as f64, "requested"));
+    }
+    data.comps
         .as_ref()
         .and_then(|comps| comps.subject.as_ref())
-        .and_then(|subject| subject.comp.list_price)?;
-    Some((money_float(Some(list_price / living_area)), "MLS"))
+        .and_then(|subject| subject.comp.list_price)
+        .map(|price| (price, "MLS"))
 }
 
 fn existing_assessed_per_sqft(
     data: &ReportData,
     living_area: f64,
 ) -> Option<(String, &'static str)> {
-    if let Some(assessed) = data
-        .town
-        .as_ref()
-        .and_then(|town| town.current.assessed)
-        .filter(|value| *value > 0)
-    {
-        return Some((money_float(Some(assessed as f64 / living_area)), "town"));
-    }
-    let assessed = data
-        .parcel
-        .as_ref()
-        .and_then(|parcel| parcel.total_value)
-        .filter(|value| *value > 0)?;
-    Some((money_float(Some(assessed as f64 / living_area)), "VCGI"))
+    let card = data.assessor.as_ref()?;
+    let assessed = card.total_value.filter(|value| *value > 0).or_else(|| {
+        match (card.building_value, card.land_value) {
+            (Some(building), Some(land)) if building + land > 0 => Some(building + land),
+            _ => None,
+        }
+    })?;
+    Some((money_float(Some(assessed as f64 / living_area)), "VGSI"))
 }
 
 fn existing_assessed_split(data: &ReportData) -> Option<(String, &'static str)> {
@@ -1781,6 +1783,10 @@ mod tests {
             market: Some(market()),
             build: Some(build_stack(1100, "custom", false, false).expect("build stack")),
             requested_sqft: Some(1100),
+            requested_list_price: None,
+            requested_year: None,
+            requested_beds: None,
+            requested_baths: None,
             flood: Some(flood()),
             offline_notes: std::collections::BTreeMap::new(),
             records: Some(records_report()),
@@ -2645,8 +2651,20 @@ mod tests {
         assert!(!html.contains("<h2>Build</h2>"));
     }
 
+    fn build_section(report: &str) -> &str {
+        let Some(start) = report.find("## Build") else {
+            return "";
+        };
+        let rest = &report[start..];
+        let end = rest[8..]
+            .find("\n## ")
+            .map(|offset| offset + 8)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+
     #[test]
-    fn a_requested_sqft_opens_the_build_table_and_zero_values_read_not_reported() {
+    fn a_requested_sqft_opens_the_build_table_and_zero_values_are_omitted() {
         let mut data = data();
         data.build = None;
         data.requested_sqft = Some(1988);
@@ -2667,10 +2685,47 @@ mod tests {
         assert!(markdown.contains("## Build"));
         assert!(markdown.contains("| Living area | 1,988 sqft | requested |"));
         assert!(markdown.contains("| Last sale $/sqft | $100.60 | VCGI |"));
-        assert!(markdown.contains("| Assessed building / land | not reported | not reported |"));
+        assert!(!markdown.contains("Assessed building / land"));
+        assert!(!build_section(&markdown).contains("not reported"));
         assert!(html.contains("<h2>Build</h2>"));
         assert!(html.contains("<td>1,988 sqft</td>"));
         assert!(html.contains("<td>$100.60</td>"));
+    }
+
+    #[test]
+    fn requested_listing_flags_fill_the_build_table_without_blank_rows() {
+        let mut data = data();
+        data.build = None;
+        data.requested_sqft = Some(1988);
+        data.requested_list_price = Some(275_000);
+        data.requested_year = Some(1969);
+        data.requested_beds = Some(3.0);
+        data.requested_baths = Some(2.0);
+        data.comps = None;
+        data.assessor = None;
+        data.town = None;
+        data.transfers.clear();
+        data.parcel = Some(Parcel {
+            acres: Some(8.0),
+            land_value: Some(0),
+            improvement_value: Some(0),
+            total_value: Some(0),
+            ..parcel()
+        });
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("| Living area | 1,988 sqft | requested |"));
+        assert!(markdown.contains("| Year built | 1969 | requested |"));
+        assert!(markdown.contains("| Beds / baths | 3 / 2 | requested |"));
+        assert!(markdown.contains("| Lot | 8.0 ac | VCGI |"));
+        assert!(markdown.contains("| List $/sqft | $138.33 | requested |"));
+        assert!(!build_section(&markdown).contains("not reported"));
+        assert!(html.contains("<td>1,988 sqft</td>"));
+        assert!(html.contains("<td>1969</td>"));
+        assert!(html.contains("<td>3 / 2</td>"));
+        assert!(html.contains("<td>$138.33</td>"));
     }
 
     #[test]

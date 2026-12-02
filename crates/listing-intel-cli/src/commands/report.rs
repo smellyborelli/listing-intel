@@ -29,6 +29,12 @@ pub struct ReportArgs {
     pub rentals_csv: Option<PathBuf>,
     pub subject_sqft: Option<f64>,
     pub sqft: Option<u32>,
+    /// Listing facts the agent copied from the MLS or listing page. They fill
+    /// the existing-building table with source `requested`.
+    pub list_price: Option<i64>,
+    pub year: Option<i64>,
+    pub beds: Option<f64>,
+    pub baths: Option<f64>,
     /// The cost-stack tier, only when the caller asked for a new-build stack.
     pub tier: Option<String>,
     pub ptt_year: Option<u16>,
@@ -571,6 +577,10 @@ pub fn run(args: ReportArgs) -> Result<()> {
         market,
         build,
         requested_sqft: args.sqft,
+        requested_list_price: args.list_price,
+        requested_year: args.year,
+        requested_beds: args.beds,
+        requested_baths: args.baths,
         flood,
         offline_notes,
         records,
