@@ -9,7 +9,7 @@ use crate::report::{
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
-use crate::town::{LAND_SURVEY_URL, PARCEL_VIEWER_URL, TOWN_HIGHWAY_MAP_URL};
+use crate::town::{LAND_SURVEY_URL, TOWN_HIGHWAY_MAP_URL};
 
 /// Render the whole pack as Markdown.
 pub fn render(data: &ReportData) -> String {
@@ -106,10 +106,6 @@ fn section_records(out: &mut String, data: &ReportData) {
 
 fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks) {
     out.push_str("### Pull these yourself\n\n");
-    let _ = writeln!(
-        out,
-        "- Parcel: [Vermont Parcel Viewer]({PARCEL_VIEWER_URL})."
-    );
     let saved: std::collections::BTreeSet<&str> = data
         .records
         .as_ref()
@@ -124,18 +120,14 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
         .unwrap_or_default();
 
     if !saved.contains("assessor-card") {
-        match (&links.vgsi_url, &links.vgsi_form) {
-            (Some(url), Some(form)) => {
-                let _ = writeln!(out, "- Assessor: [VGSI card]({url}) — Mblu {form}.");
-            }
-            (Some(url), None) => {
+        match (&links.vgsi_url, &links.listers_url) {
+            (Some(url), _) => {
                 let _ = writeln!(out, "- Assessor: [VGSI card]({url}).");
             }
-            (None, _) => {
-                if let Some(url) = &links.listers_url {
-                    let _ = writeln!(out, "- Assessor: [town lister]({url}).");
-                }
+            (None, Some(url)) => {
+                let _ = writeln!(out, "- Assessor: [town lister]({url}).");
             }
+            (None, None) => out.push_str("- Assessor: town lister.\n"),
         }
     }
 
@@ -155,29 +147,25 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
         }
     }
 
-    if !saved.contains("wwdocs-project")
-        && let Some(url) = &links.permit_portal_url
-    {
-        let _ = writeln!(out, "- Permits: [Town permit portal]({url}).");
-    }
-
-    if !saved.contains("deed-index")
-        && let Some(url) = &links.deed_url
-    {
-        let book_page = links
-            .book_page
-            .as_deref()
-            .map(|value| format!("Book/page {value}"))
-            .unwrap_or_else(|| "search by owner or address".to_string());
-        let _ = writeln!(out, "- Deed: [RECORDhub]({url}) — {book_page}.");
+    if !saved.contains("deed-index") {
+        match &links.deed_url {
+            Some(url) => {
+                let _ = writeln!(out, "- Deed: [RECORDhub]({url}).");
+            }
+            None => out.push_str("- Deed: town clerk.\n"),
+        }
     }
 
     if !(saved.contains("zoning")
         && saved.contains("certificate-of-occupancy")
         && saved.contains("tax-bill"))
-        && let Some(url) = &links.town_office_url
     {
-        let _ = writeln!(out, "- Town zoning / CO / tax bill: [town office]({url}).");
+        match &links.town_office_url {
+            Some(url) => {
+                let _ = writeln!(out, "- Town zoning / CO / tax bill: [town office]({url}).");
+            }
+            None => out.push_str("- Town zoning / CO / tax bill: town office.\n"),
+        }
     }
 
     if !saved.contains("road-class") {
@@ -190,7 +178,7 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
     if !saved.contains("survey") {
         let _ = writeln!(
             out,
-            "- Survey: [Vermont Land Survey Library]({LAND_SURVEY_URL}) — search the town and address for recorded surveys."
+            "- Survey: [Vermont Land Survey Library]({LAND_SURVEY_URL})."
         );
     }
 

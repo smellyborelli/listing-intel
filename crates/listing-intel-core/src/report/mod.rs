@@ -1259,7 +1259,6 @@ pub(crate) fn existing_building(data: &ReportData) -> (Vec<Vec<String>>, bool) {
     let present = living_area.is_some()
         || year.is_some()
         || beds_baths.is_some()
-        || lot.is_some()
         || last_sale.is_some()
         || list.is_some();
 
@@ -1436,12 +1435,14 @@ fn existing_assessed_per_sqft(
 fn existing_assessed_split(data: &ReportData) -> Option<(String, &'static str)> {
     if let Some(card) = &data.assessor
         && let (Some(building), Some(land)) = (card.building_value, card.land_value)
+        && building > 0
+        && land > 0
     {
         return Some((format!("${} / ${}", money(building), money(land)), "town"));
     }
     let parcel = data.parcel.as_ref()?;
     match (parcel.improvement_value, parcel.land_value) {
-        (Some(building), Some(land)) => {
+        (Some(building), Some(land)) if building > 0 && land > 0 => {
             Some((format!("${} / ${}", money(building), money(land)), "VCGI"))
         }
         _ => None,
@@ -2620,6 +2621,59 @@ mod tests {
     }
 
     #[test]
+    fn a_lot_alone_does_not_open_the_build_section() {
+        let mut data = data();
+        data.build = None;
+        data.requested_sqft = None;
+        data.comps = None;
+        data.assessor = None;
+        data.town = None;
+        data.transfers.clear();
+        data.parcel = Some(Parcel {
+            acres: Some(0.86),
+            land_value: Some(0),
+            improvement_value: Some(0),
+            total_value: Some(0),
+            ..parcel()
+        });
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(!markdown.contains("## Build"));
+        assert!(!markdown.contains("| Lot |"));
+        assert!(!html.contains("<h2>Build</h2>"));
+    }
+
+    #[test]
+    fn a_requested_sqft_opens_the_build_table_and_zero_values_read_not_reported() {
+        let mut data = data();
+        data.build = None;
+        data.requested_sqft = Some(1988);
+        data.comps = None;
+        data.assessor = None;
+        data.town = None;
+        data.parcel = Some(Parcel {
+            acres: Some(0.86),
+            land_value: Some(0),
+            improvement_value: Some(0),
+            total_value: Some(0),
+            ..parcel()
+        });
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("## Build"));
+        assert!(markdown.contains("| Living area | 1,988 sqft | requested |"));
+        assert!(markdown.contains("| Last sale $/sqft | $100.60 | VCGI |"));
+        assert!(markdown.contains("| Assessed building / land | not reported | not reported |"));
+        assert!(html.contains("<h2>Build</h2>"));
+        assert!(html.contains("<td>1,988 sqft</td>"));
+        assert!(html.contains("<td>$100.60</td>"));
+    }
+
+    #[test]
     fn a_missing_deal_sheet_fact_reads_not_in_the_pack() {
         let mut empty = data();
         empty.parcel = None;
@@ -2649,20 +2703,49 @@ mod tests {
 
         assert!(records < comps);
         assert!(text.contains("### Pull these yourself"));
-        assert!(
-            text.contains("[Vermont Parcel Viewer](https://maps.vcgi.vermont.gov/parcelviewer)")
-        );
+        assert!(!text.contains("Vermont Parcel Viewer"));
         assert!(text.contains(
             "[WWDocs](https://anrweb.vt.gov/DEC/WWDocs/Default.aspx) — SPAN 999-999-10001."
         ));
-        assert!(text.contains("[Town permit portal](https://us.cloudpermit.com/killington-vt/)."));
-        assert!(text.contains(
-            "[Vermont Land Survey Library](https://landsurvey.vermont.gov/) — search the town and address for recorded surveys."
+        assert!(!text.contains("Town permit portal"));
+        assert!(!text.contains("[VGSI card](https://gis.vgsi.com/KillingtonVT/Search.aspx)."));
+        assert!(!text.contains(
+            "[RECORDhub](https://recordhub.cottsystems.com/KillngtonVT/Portal/SearchSites/Home?OrganizationId=178)."
         ));
+        assert!(text.contains("[Vermont Land Survey Library](https://landsurvey.vermont.gov/)."));
+        assert!(!text.contains("search the town and address"));
+        assert!(!text.contains("Book/page"));
         assert!(text.contains("| Assessor | assessor card |"));
         assert!(!text.contains("save as"));
         assert!(!text.contains("--permits-pdf"));
         assert!(!text.contains("Export "));
+    }
+
+    #[test]
+    fn unconfigured_town_links_fall_back_to_plain_labels() {
+        let mut data = data();
+        data.records = None;
+        data.assessor = None;
+        data.town = None;
+        data.parcel = Some(Parcel {
+            town: "EXAMPLE".to_string(),
+            ..parcel()
+        });
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("- Assessor: town lister."));
+        assert!(markdown.contains("- Deed: town clerk."));
+        assert!(markdown.contains("- Town zoning / CO / tax bill: town office."));
+        assert!(markdown.contains(
+            "- Road class: [VTrans town highway map](https://vtrans.vermont.gov/planning/maps/town-maps)."
+        ));
+        assert!(html.contains("<li>Assessor: town lister.</li>"));
+        assert!(html.contains("<li>Deed: town clerk.</li>"));
+        assert!(html.contains("<li>Town zoning / CO / tax bill: town office.</li>"));
+        assert!(!markdown.contains("[RECORDhub]("));
+        assert!(!markdown.contains("Vermont Parcel Viewer"));
     }
 
     #[test]
@@ -2707,12 +2790,8 @@ mod tests {
         data.records = None;
         let text = html::render(&data);
 
-        assert!(text.contains(
-            "<a href=\"https://maps.vcgi.vermont.gov/parcelviewer\">Vermont Parcel Viewer</a>"
-        ));
-        assert!(text.contains(
-            "<a href=\"https://us.cloudpermit.com/killington-vt/\">Town permit portal</a>"
-        ));
+        assert!(!text.contains("Vermont Parcel Viewer"));
+        assert!(!text.contains("Town permit portal"));
         assert!(
             text.contains(
                 "<a href=\"https://gis.vgsi.com/KillingtonVT/Search.aspx\">VGSI card</a>"
@@ -2724,6 +2803,9 @@ mod tests {
         assert!(text.contains(
             "<a href=\"https://recordhub.cottsystems.com/KillngtonVT/Portal/SearchSites/Home?OrganizationId=178\">RECORDhub</a>"
         ));
+        assert!(!text.contains("search the town and address"));
+        assert!(!text.contains("Book/page"));
+        assert!(!text.contains("Mblu"));
         assert!(text.contains("<h2>Records</h2>"));
         assert!(text.contains("<h3>Pull these yourself</h3>"));
         assert!(!text.contains("<strong>Missing:</strong>"));

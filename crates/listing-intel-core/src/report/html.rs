@@ -9,7 +9,7 @@ use crate::report::{
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
-use crate::town::{LAND_SURVEY_URL, PARCEL_VIEWER_URL, TOWN_HIGHWAY_MAP_URL};
+use crate::town::{LAND_SURVEY_URL, TOWN_HIGHWAY_MAP_URL};
 
 /// Render the whole pack as one self-contained HTML document.
 pub fn render(data: &ReportData) -> String {
@@ -140,11 +140,6 @@ fn section_records(out: &mut String, data: &ReportData) {
 
 fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks) {
     out.push_str("<h3>Pull these yourself</h3>\n<ul>\n");
-    let _ = writeln!(
-        out,
-        "<li>Parcel: <a href=\"{}\">Vermont Parcel Viewer</a>.</li>",
-        esc(PARCEL_VIEWER_URL)
-    );
     let saved: std::collections::BTreeSet<&str> = data
         .records
         .as_ref()
@@ -159,31 +154,22 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
         .unwrap_or_default();
 
     if !saved.contains("assessor-card") {
-        match (&links.vgsi_url, &links.vgsi_form) {
-            (Some(url), Some(form)) => {
-                let _ = writeln!(
-                    out,
-                    "<li>Assessor: <a href=\"{}\">VGSI card</a> — Mblu {}.</li>",
-                    esc(url),
-                    esc(form)
-                );
-            }
-            (Some(url), None) => {
+        match (&links.vgsi_url, &links.listers_url) {
+            (Some(url), _) => {
                 let _ = writeln!(
                     out,
                     "<li>Assessor: <a href=\"{}\">VGSI card</a>.</li>",
                     esc(url)
                 );
             }
-            (None, _) => {
-                if let Some(url) = &links.listers_url {
-                    let _ = writeln!(
-                        out,
-                        "<li>Assessor: <a href=\"{}\">town lister</a>.</li>",
-                        esc(url)
-                    );
-                }
+            (None, Some(url)) => {
+                let _ = writeln!(
+                    out,
+                    "<li>Assessor: <a href=\"{}\">town lister</a>.</li>",
+                    esc(url)
+                );
             }
+            (None, None) => out.push_str("<li>Assessor: town lister.</li>\n"),
         }
     }
 
@@ -204,42 +190,33 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
         }
     }
 
-    if !saved.contains("wwdocs-project")
-        && let Some(url) = &links.permit_portal_url
-    {
-        let _ = writeln!(
-            out,
-            "<li>Permits: <a href=\"{}\">Town permit portal</a>.</li>",
-            esc(url)
-        );
-    }
-
-    if !saved.contains("deed-index")
-        && let Some(url) = &links.deed_url
-    {
-        let book_page = links
-            .book_page
-            .as_deref()
-            .map(|value| format!("Book/page {value}"))
-            .unwrap_or_else(|| "search by owner or address".to_string());
-        let _ = writeln!(
-            out,
-            "<li>Deed: <a href=\"{}\">RECORDhub</a> — {}.</li>",
-            esc(url),
-            esc(&book_page)
-        );
+    if !saved.contains("deed-index") {
+        match &links.deed_url {
+            Some(url) => {
+                let _ = writeln!(
+                    out,
+                    "<li>Deed: <a href=\"{}\">RECORDhub</a>.</li>",
+                    esc(url)
+                );
+            }
+            None => out.push_str("<li>Deed: town clerk.</li>\n"),
+        }
     }
 
     if !(saved.contains("zoning")
         && saved.contains("certificate-of-occupancy")
         && saved.contains("tax-bill"))
-        && let Some(url) = &links.town_office_url
     {
-        let _ = writeln!(
-            out,
-            "<li>Town zoning / CO / tax bill: <a href=\"{}\">town office</a>.</li>",
-            esc(url)
-        );
+        match &links.town_office_url {
+            Some(url) => {
+                let _ = writeln!(
+                    out,
+                    "<li>Town zoning / CO / tax bill: <a href=\"{}\">town office</a>.</li>",
+                    esc(url)
+                );
+            }
+            None => out.push_str("<li>Town zoning / CO / tax bill: town office.</li>\n"),
+        }
     }
 
     if !saved.contains("road-class") {
@@ -253,7 +230,7 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
     if !saved.contains("survey") {
         let _ = writeln!(
             out,
-            "<li>Survey: <a href=\"{}\">Vermont Land Survey Library</a> — search the town and address for recorded surveys.</li>",
+            "<li>Survey: <a href=\"{}\">Vermont Land Survey Library</a>.</li>",
             esc(LAND_SURVEY_URL)
         );
     }
