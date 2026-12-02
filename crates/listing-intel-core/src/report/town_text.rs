@@ -237,8 +237,60 @@ fn excerpt_for(kind: DocumentKind, lines: &[&str], tokens: &MatchTokens) -> (Str
         DocumentKind::TaxWarrant => (2, 2, 24),
         DocumentKind::Other => (1, 2, 12),
     };
-    let windows = merge_windows(&matches, before, after, usize::MAX, lines.len());
+    // A block-form document marks each parcel with a dashed separator. The
+    // excerpt keeps the whole block and stops at the separators, so a
+    // neighbour's lines never enter the window.
+    let windows = if lines.iter().any(|line| is_block_separator(line)) {
+        block_windows(&matches, lines)
+    } else {
+        merge_windows(&matches, before, after, usize::MAX, lines.len())
+    };
     (lines_from_windows(lines, &windows, cap), true)
+}
+
+/// A line of dashes, equals signs, or underscores that divides parcel blocks.
+fn is_block_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    let dashes = trimmed
+        .chars()
+        .filter(|&character| character == '-')
+        .count();
+    dashes >= 3
+        && trimmed
+            .chars()
+            .all(|character| matches!(character, '-' | '=' | '_'))
+}
+
+/// The parcel block that holds a matched line. The block starts after the
+/// previous separator and ends at the next separator.
+fn block_bounds(lines: &[&str], index: usize) -> Option<(usize, usize)> {
+    let start = lines[..index]
+        .iter()
+        .rposition(|line| is_block_separator(line))
+        .map_or(0, |separator| separator + 1);
+    let end = lines[index..]
+        .iter()
+        .position(|line| is_block_separator(line))
+        .map_or(lines.len(), |offset| index + offset);
+    (start < end).then_some((start, end))
+}
+
+/// The merged parcel blocks that hold the matched lines.
+fn block_windows(matches: &[usize], lines: &[&str]) -> Vec<(usize, usize)> {
+    let mut blocks: Vec<(usize, usize)> = matches
+        .iter()
+        .filter_map(|&index| block_bounds(lines, index))
+        .collect();
+    blocks.sort_unstable();
+
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in blocks {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 /// The lines that carry the surname or the house number: the two tokens that
@@ -525,6 +577,64 @@ GAUDETTE CATHERINE T | MUNICIPAL HOMESTEAD NONHOMESTEAD
         assert!(excerpt.contains("GAUDET JESSICA A"));
         assert!(excerpt.contains("911 ADDR: 1224 MARSH FAMILY ROAD"));
         assert!(!excerpt.contains("--- page 366 ---"));
+    }
+
+    #[test]
+    fn a_grand_list_excerpt_stops_at_the_parcel_boundary() {
+        // Two adjacent parcels in the printed block layout. The subject block
+        // follows the Litchfield block, so a window that reaches back six
+        // lines picks up the neighbour.
+        let text = "\
+--- page 262 ---
+SAMPLE TOWN 2026 GRAND LIST
+----------------------------------------------------------------
+WOOD, THANE & LYNN | MUNICIPAL HOMESTEAD NONHOMESTEAD
+|LAND 185,600
+153 TRACY DR |BUILDING 0
+|TOTAL REAL 185,600 185,600
+BURLINGTON VT 05408 |SPEC EXEMPTION 0
+LOCA A: LITCHFIELD LN |
+PROP DESC: 98 Acres |
+PARCEL ID: E--698~ SPAN: 534-168-11305 |
+HOUSESITE: 0 ACRES: 98.00 W S |GRAND LIST 1,856.00 1,856.00
+----------------------------------------------------------------
+WOODARD, LILLA M, STANLEY & STORM | MUNICIPAL HOMESTEAD NONHOMESTEAD
+LUCINDA MILNE |LAND 86,000
+4088 VT RT 14 |BUILDING 183,600
+|TOTAL REAL 269,600 269,600
+SOUTH ROYALTON VT 05068 |SPEC EXEMPTION 0
+LOCA A: VT RT 14 |
+PROP DESC: 0.53 AC & DWELLING |
+PARCEL ID: S--420~ SPAN: 534-168-11266 |
+HOUSESITE: 269,600 ACRES: 0.53 R1 T |GRAND LIST 2,696.00 2,696.00
+----------------------------------------------------------------
+WOODCHUCK VENTURES LLC | MUNICIPAL HOMESTEAD NONHOMESTEAD
+|LAND 140,400
+1358 DAVIS ROAD |BUILDING 517,900
+|TOTAL REAL 658,300 658,300
+SOUTH ROYALTON VT 05068 |SPEC EXEMPTION 0
+LOCA A: DAVIS RD |
+PROP DESC: 22.0 AC & HORSE BARNS WITH TWO APTS. |
+PARCEL ID: X--135~ SPAN: 534-168-10967 |
+HOUSESITE: 0 ACRES: 22.00 C C |GRAND LIST 6,583.00 6,583.00
+----------------------------------------------------------------
+";
+
+        let (excerpt, matched) = excerpt(
+            DocumentKind::GrandList,
+            text,
+            Some("WOODARD, LILLA M, STANLEY & STORM"),
+            Some("4088 VT RT 14, South Royalton, VT 05068"),
+        );
+
+        assert!(matched);
+        assert!(excerpt.starts_with("WOODARD, LILLA M, STANLEY & STORM"));
+        assert!(excerpt.contains("PARCEL ID: S--420~ SPAN: 534-168-11266"));
+        assert!(excerpt.ends_with("GRAND LIST 2,696.00 2,696.00"));
+        assert!(!excerpt.contains("LOCA A: LITCHFIELD LN"));
+        assert!(!excerpt.contains("534-168-11305"));
+        assert!(!excerpt.contains("WOOD, THANE"));
+        assert!(!excerpt.contains("WOODCHUCK VENTURES LLC"));
     }
 
     #[test]
