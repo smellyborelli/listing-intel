@@ -1,0 +1,1265 @@
+//! Facts read from saved records when the live lookups miss.
+//!
+//! The report reads the extracted `.txt` files under `records/`, never a PDF.
+//! The parsers are label-driven and town-agnostic: a value is taken only when
+//! the text names it. A field the text does not carry stays `None`.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::town::tax::annual_estimate;
+
+/// The source label for an assessor-card figure.
+pub const ASSESSOR_RECORD_SOURCE: &str = "records/assessor-card.pdf";
+/// The source label for a grand-list figure.
+pub const GRAND_LIST_RECORD_SOURCE: &str = "records/town/grand-list.pdf";
+
+/// The most bytes read from one text file.
+const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Facts the deal sheet can use when VCGI or the assessor card is empty.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecordFacts {
+    pub address: Option<String>,
+    pub owner: Option<String>,
+    pub span: Option<String>,
+    pub assessed: Option<i64>,
+    pub building_value: Option<i64>,
+    pub land_value: Option<i64>,
+    pub beds: Option<f64>,
+    pub baths: Option<f64>,
+    pub living_area_sqft: Option<i64>,
+    pub year_built: Option<i64>,
+    pub acres: Option<f64>,
+    pub tax_map: Option<String>,
+    /// The tax computed from the assessment and the town rate, or the total tax
+    /// the grand list prints when the rate is not in the pack.
+    pub tax: Option<f64>,
+    pub tax_rate: Option<f64>,
+    pub tax_class: Option<String>,
+    pub tax_fy: Option<i32>,
+    /// The tax column on the grand-list row, used only when no rate is known.
+    pub grand_list_tax: Option<f64>,
+    pub last_sale_date: Option<String>,
+    pub last_sale_price: Option<i64>,
+    pub book: Option<String>,
+    pub page: Option<String>,
+    /// True when at least one value came from the assessor-card text.
+    #[serde(default)]
+    pub assessor_source: bool,
+    /// True when at least one value came from the grand-list text.
+    #[serde(default)]
+    pub grand_list_source: bool,
+}
+
+impl RecordFacts {
+    pub fn is_empty(&self) -> bool {
+        self.address.is_none()
+            && self.owner.is_none()
+            && self.span.is_none()
+            && self.assessed.is_none()
+            && self.building_value.is_none()
+            && self.land_value.is_none()
+            && self.beds.is_none()
+            && self.baths.is_none()
+            && self.living_area_sqft.is_none()
+            && self.year_built.is_none()
+            && self.acres.is_none()
+            && self.tax_map.is_none()
+            && self.tax.is_none()
+            && self.last_sale_date.is_none()
+            && self.last_sale_price.is_none()
+    }
+
+    /// The source label for an assessor-card figure.
+    pub fn assessor_source_label(&self) -> &'static str {
+        ASSESSOR_RECORD_SOURCE
+    }
+
+    /// The source label for a grand-list figure.
+    pub fn grand_list_source_label(&self) -> &'static str {
+        GRAND_LIST_RECORD_SOURCE
+    }
+
+    /// The address, owner, SPAN, and assessment come from the grand-list group
+    /// when it was read; the assessor card supplies them otherwise.
+    pub fn parcel_source(&self) -> &'static str {
+        if self.grand_list_source {
+            GRAND_LIST_RECORD_SOURCE
+        } else {
+            ASSESSOR_RECORD_SOURCE
+        }
+    }
+
+    pub fn building_source(&self) -> &'static str {
+        ASSESSOR_RECORD_SOURCE
+    }
+
+    pub fn tax_source(&self) -> &'static str {
+        self.parcel_source()
+    }
+
+    pub fn last_sale_source(&self) -> &'static str {
+        ASSESSOR_RECORD_SOURCE
+    }
+
+    /// Fill every field this record does not already carry. A value already
+    /// read from a document wins over a later document.
+    fn fill_missing(&mut self, other: &RecordFacts) {
+        fill(&mut self.address, &other.address);
+        fill(&mut self.owner, &other.owner);
+        fill(&mut self.span, &other.span);
+        fill(&mut self.assessed, &other.assessed);
+        fill(&mut self.building_value, &other.building_value);
+        fill(&mut self.land_value, &other.land_value);
+        fill(&mut self.beds, &other.beds);
+        fill(&mut self.baths, &other.baths);
+        fill(&mut self.living_area_sqft, &other.living_area_sqft);
+        fill(&mut self.year_built, &other.year_built);
+        fill(&mut self.acres, &other.acres);
+        fill(&mut self.tax_map, &other.tax_map);
+        fill(&mut self.tax, &other.tax);
+        fill(&mut self.tax_rate, &other.tax_rate);
+        fill(&mut self.tax_class, &other.tax_class);
+        fill(&mut self.grand_list_tax, &other.grand_list_tax);
+        fill(&mut self.last_sale_date, &other.last_sale_date);
+        fill(&mut self.last_sale_price, &other.last_sale_price);
+        fill(&mut self.book, &other.book);
+        fill(&mut self.page, &other.page);
+        self.assessor_source |= other.assessor_source;
+        self.grand_list_source |= other.grand_list_source;
+    }
+}
+
+fn fill<T: Clone>(target: &mut Option<T>, source: &Option<T>) {
+    if target.is_none() {
+        *target = source.clone();
+    }
+}
+
+/// Read every `.txt` file under `dir` and assemble the facts.
+///
+/// `address_hint` is the address on the command line. It selects the right
+/// grand-list line when the file carries every parcel in the town.
+pub fn collect_record_facts(dir: &Path, address_hint: Option<&str>) -> Option<RecordFacts> {
+    let texts = read_text_files(dir);
+    if texts.is_empty() {
+        return None;
+    }
+
+    let mut assessor = RecordFacts::default();
+    for (path, text) in &texts {
+        if text_kind(path) == TextKind::Assessor {
+            let facts = parse_assessor_text(text);
+            assessor.fill_missing(&facts);
+        }
+    }
+
+    let mut facts = assessor.clone();
+    for (path, text) in &texts {
+        if text_kind(path) == TextKind::GrandList {
+            let grand = parse_grand_list_text(
+                text,
+                address_hint,
+                facts.owner.as_deref(),
+                facts.span.as_deref(),
+            );
+            if let Some(grand) = grand {
+                // The grand-list group is the precise parcel row, so its
+                // address, owner, SPAN, and assessment win.
+                if grand.address.is_some() {
+                    facts.address = grand.address.clone();
+                }
+                if grand.owner.is_some() {
+                    facts.owner = grand.owner.clone();
+                }
+                if grand.span.is_some() {
+                    facts.span = grand.span.clone();
+                }
+                if grand.assessed.is_some() {
+                    facts.assessed = grand.assessed;
+                }
+                facts.fill_missing(&grand);
+                facts.grand_list_source = true;
+            }
+        }
+    }
+
+    let mut best_rate = None;
+    for (path, text) in &texts {
+        if text_kind(path) == TextKind::TaxRate
+            && let Some(rate) = parse_tax_rate_text(text)
+            && best_rate
+                .as_ref()
+                .is_none_or(|current: &ParsedRate| rate.fy.unwrap_or(0) > current.fy.unwrap_or(0))
+        {
+            best_rate = Some(rate);
+        }
+    }
+    if let Some(rate) = best_rate {
+        facts.tax_rate = rate.rate;
+        facts.tax_class = Some(rate.class.to_string());
+        facts.tax_fy = rate.fy;
+        if let Some(assessed) = facts.assessed.filter(|value| *value > 0)
+            && let Some(rate_value) = facts.tax_rate
+        {
+            facts.tax = Some(annual_estimate(assessed, rate_value));
+        }
+    }
+
+    if facts.tax.is_none()
+        && let Some(total) = facts.grand_list_tax
+    {
+        facts.tax = Some(total);
+        if facts.tax_class.is_none() {
+            facts.tax_class = Some("grand list".to_string());
+        }
+    }
+
+    if facts.is_empty() { None } else { Some(facts) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    Assessor,
+    GrandList,
+    TaxRate,
+    Other,
+}
+
+fn text_kind(path: &str) -> TextKind {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("assessor") || lower.contains("property-card") || lower.contains("vgsi") {
+        TextKind::Assessor
+    } else if lower.contains("grand-list") || lower.contains("grandlist") {
+        TextKind::GrandList
+    } else if lower.contains("rate") {
+        TextKind::TaxRate
+    } else {
+        TextKind::Other
+    }
+}
+
+fn read_text_files(dir: &Path) -> Vec<(String, String)> {
+    let mut paths = Vec::new();
+    collect_text_paths(dir, &mut paths);
+    paths.sort();
+
+    let mut texts = Vec::new();
+    for path in paths {
+        let Some(bytes) = read_capped(&path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let relative = path
+            .strip_prefix(dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        texts.push((relative, text));
+    }
+    texts
+}
+
+fn collect_text_paths(dir: &Path, paths: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        items.push(entry);
+    }
+    items.sort_by_key(|entry| entry.file_name());
+
+    for entry in items {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            collect_text_paths(&entry.path(), paths);
+        } else if kind.is_file()
+            && entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("txt"))
+        {
+            paths.push(entry.path());
+        }
+    }
+}
+
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXT_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Parse one assessor-card text into the fields the deal sheet uses.
+pub fn parse_assessor_text(text: &str) -> RecordFacts {
+    let lines = text_lines(text);
+    let mut facts = RecordFacts {
+        assessor_source: true,
+        ..RecordFacts::default()
+    };
+
+    facts.address = labelled_value(
+        &lines,
+        &[
+            "property address",
+            "911 address",
+            "location",
+            "situs",
+            "address",
+        ],
+    );
+    facts.owner = labelled_value(
+        &lines,
+        &["owner name", "taxpayer", "owner of record", "owner"],
+    );
+    facts.span = labelled_value(&lines, &["span", "mblu", "parcel id"])
+        .and_then(|value| normalize_span(&value));
+    facts.assessed = labelled_money(
+        &lines,
+        &[
+            "total assessed value",
+            "assessed value",
+            "total assessed",
+            "total value",
+            "total real",
+            "appraised value",
+            "assessed",
+        ],
+    );
+    facts.building_value = labelled_money(
+        &lines,
+        &[
+            "building value",
+            "improvement value",
+            "improvements",
+            "building",
+        ],
+    );
+    facts.land_value = labelled_money(&lines, &["land value", "land"]);
+    facts.beds = labelled_number(&lines, &["bedrooms", "bedroom", "beds", "beds count"])
+        .or_else(|| labelled_number(&lines, &["br"]));
+    facts.baths = parse_baths(&lines);
+    facts.living_area_sqft = labelled_number(
+        &lines,
+        &[
+            "living area",
+            "bld area",
+            "building area",
+            "finished area",
+            "square feet",
+            "sq ft",
+            "sqft",
+        ],
+    )
+    .map(|value| value as i64);
+    facts.year_built = labelled_number(&lines, &["year built", "built"])
+        .filter(|year| (1700.0..=2100.0).contains(year))
+        .map(|year| year as i64);
+    facts.acres = labelled_number(&lines, &["total acres", "acres", "lot size"]);
+    facts.tax_map = labelled_value(&lines, &["tax map"]);
+
+    let (book, page) = labelled_book_page(&lines);
+    facts.book = book;
+    facts.page = page;
+
+    if let Some(sale) = find_last_sale(&lines) {
+        facts.last_sale_date = sale.date;
+        facts.last_sale_price = sale.price;
+        if facts.book.is_none() {
+            facts.book = sale.book;
+        }
+        if facts.page.is_none() {
+            facts.page = sale.page;
+        }
+    }
+
+    facts
+}
+
+/// Parse a grand-list text and return the line group for the parcel.
+///
+/// The group is found by a SPAN line, then scored by the address house number
+/// and street, the owner surname, and the full SPAN. A town file can hold
+/// thousands of rows; only the matching group becomes facts.
+pub fn parse_grand_list_text(
+    text: &str,
+    address_hint: Option<&str>,
+    owner_hint: Option<&str>,
+    span_hint: Option<&str>,
+) -> Option<RecordFacts> {
+    let lines = text_lines(text);
+    let mut best: Option<(i32, RecordFacts)> = None;
+
+    for (index, line) in lines.iter().enumerate() {
+        if !line.to_ascii_lowercase().contains("span:") {
+            continue;
+        }
+        let start = index.saturating_sub(12);
+        let end = (index + 8).min(lines.len());
+        let group = &lines[start..end];
+        let score = group_score(group, address_hint, owner_hint, span_hint);
+        if score <= 0 && (address_hint.is_some() || owner_hint.is_some() || span_hint.is_some()) {
+            continue;
+        }
+        let facts = facts_from_group(group);
+        if facts.span.is_none() && facts.assessed.is_none() {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, facts));
+        }
+    }
+
+    best.map(|(_, facts)| facts)
+}
+
+/// A tax rate read from the town rate text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedRate {
+    pub rate: Option<f64>,
+    pub class: &'static str,
+    pub fy: Option<i32>,
+}
+
+/// Parse the first or resident rate on the town rate text.
+pub fn parse_tax_rate_text(text: &str) -> Option<ParsedRate> {
+    let lines = text_lines(text);
+    let fy = find_fy(&lines);
+    let mut resident = None;
+    let mut nonresident = None;
+    let mut generic = None;
+
+    for line in &lines {
+        let lower = line.to_ascii_lowercase();
+        let numbers = rate_numbers(line);
+        let Some(first) = numbers.first().copied() else {
+            continue;
+        };
+        if lower.contains("non-res") || lower.contains("nonres") || lower.contains("non resident") {
+            if nonresident.is_none() {
+                nonresident = Some(first);
+            }
+        } else if lower.contains("resident") || lower.contains("homestead") {
+            if resident.is_none() {
+                resident = Some(first);
+            }
+        } else if lower.contains("total") && lower.contains("rate") {
+            if generic.is_none() {
+                generic = Some(first);
+            }
+        } else if lower.contains("tax rate") && generic.is_none() {
+            generic = Some(first);
+        }
+    }
+
+    // A bare block such as "FY2026 Tax Rates" followed by two numbers keeps
+    // the first as resident and the second as non-resident.
+    if resident.is_none() && nonresident.is_none() {
+        for line in &lines {
+            let numbers = rate_numbers(line);
+            if numbers.len() >= 2 {
+                resident = Some(numbers[0]);
+                nonresident = Some(numbers[1]);
+                break;
+            }
+        }
+    }
+
+    let (rate, class) = match (resident, nonresident, generic) {
+        (Some(value), _, _) => (Some(value), "resident"),
+        (None, Some(value), _) => (Some(value), "nonresident"),
+        (None, None, Some(value)) => (Some(value), "unknown"),
+        (None, None, None) => return None,
+    };
+    Some(ParsedRate { rate, class, fy })
+}
+
+fn facts_from_group(group: &[String]) -> RecordFacts {
+    let mut facts = RecordFacts {
+        grand_list_source: true,
+        ..RecordFacts::default()
+    };
+    let Some(span_index) = group
+        .iter()
+        .position(|line| line.to_ascii_lowercase().contains("span:"))
+    else {
+        return facts;
+    };
+
+    let span_line = &group[span_index];
+    facts.span = value_after_colon(span_line, "span").and_then(|value| normalize_span(&value));
+
+    // The parcel fields sit above the SPAN line; the tax and acreage columns
+    // sit on or below it. The nearest line to the SPAN wins, so a record that
+    // leaks into the window cannot supply another parcel's value.
+    facts.address = group[..=span_index]
+        .iter()
+        .rev()
+        .find(|line| is_address_line(line))
+        .and_then(|line| {
+            value_after_colon(line, "addr").or_else(|| value_after_colon(line, "address"))
+        });
+    facts.tax_map = group[..=span_index]
+        .iter()
+        .rev()
+        .find(|line| line.to_ascii_lowercase().contains("tax map"))
+        .and_then(|line| value_after_colon(line, "tax map"));
+    facts.owner = owner_before(group, span_index);
+    facts.assessed = group[..=span_index]
+        .iter()
+        .rev()
+        .find_map(|line| group_money(std::slice::from_ref(line), &ASSESSED_LABELS));
+
+    facts.acres = group[span_index..]
+        .iter()
+        .find_map(|line| group_number(std::slice::from_ref(line), "acres:"))
+        .or_else(|| group_number(group, "acres:"));
+    facts.grand_list_tax = group[span_index..]
+        .iter()
+        .find_map(|line| grand_list_tax(std::slice::from_ref(line)))
+        .or_else(|| grand_list_tax(group));
+    facts.tax_class = group_class(group);
+
+    facts
+}
+
+const ASSESSED_LABELS: [&str; 4] = ["total real", "assessed value", "assessed", "total value"];
+
+fn is_address_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("911 addr") || lower.contains("911 address")
+}
+
+fn group_score(
+    group: &[String],
+    address_hint: Option<&str>,
+    owner_hint: Option<&str>,
+    span_hint: Option<&str>,
+) -> i32 {
+    let mut score = 0;
+    let joined = group.join("\n");
+    if let Some(span) = span_hint
+        && let Some(group_span) = group_span(group)
+        && normalize_span(span).as_deref() == Some(group_span.as_str())
+    {
+        score += 5;
+    }
+    if let Some(address) = address_hint
+        && address_matches(&joined, address)
+    {
+        score += 4;
+    }
+    if let Some(owner) = owner_hint
+        && let Some(token) = surname_token(owner)
+        && joined.to_ascii_uppercase().contains(&token)
+    {
+        score += 2;
+    }
+    if group_money(group, &["total real", "assessed value", "assessed"]).is_some() {
+        score += 1;
+    }
+    score
+}
+
+fn group_span(group: &[String]) -> Option<String> {
+    group.iter().find_map(|line| {
+        line.to_ascii_lowercase()
+            .contains("span:")
+            .then(|| value_after_colon(line, "span"))
+            .flatten()
+            .and_then(|value| normalize_span(&value))
+    })
+}
+
+/// The owner line nearest above the SPAN line. That is the current parcel's
+/// owner; the previous parcel's owner is outside the window.
+fn owner_before(group: &[String], span_index: usize) -> Option<String> {
+    group[..=span_index]
+        .iter()
+        .rev()
+        .find_map(|line| owner_candidate(line))
+}
+
+fn owner_candidate(line: &str) -> Option<String> {
+    let head = line.split('|').next()?.trim();
+    if head.len() < 4 {
+        return None;
+    }
+    if head.chars().any(|character| character.is_ascii_digit()) {
+        return None;
+    }
+    if head.contains(':') {
+        return None;
+    }
+    let letters = head.chars().filter(char::is_ascii_alphabetic).count();
+    if letters < 3 {
+        return None;
+    }
+    let upper = head.chars().filter(char::is_ascii_uppercase).count();
+    if upper * 2 < letters {
+        return None;
+    }
+    const NOT_OWNER: [&str; 13] = [
+        "total real",
+        "tax map",
+        "prop desc",
+        "parcel id",
+        "grand list",
+        "page",
+        "address",
+        "town of",
+        "municipal",
+        "homestead",
+        "span",
+        "acres",
+        "housesite",
+    ];
+    let lower = head.to_ascii_lowercase();
+    if NOT_OWNER.iter().any(|word| lower.contains(word)) {
+        return None;
+    }
+    Some(head.to_string())
+}
+
+fn group_money(group: &[String], labels: &[&str]) -> Option<i64> {
+    for line in group {
+        let lower = line.to_ascii_lowercase();
+        for label in labels {
+            if lower.contains(label) {
+                return first_money(line);
+            }
+        }
+    }
+    None
+}
+
+fn group_number(group: &[String], label: &str) -> Option<f64> {
+    for line in group {
+        let lower = line.to_ascii_lowercase();
+        if let Some(position) = lower.find(label) {
+            let after = &line[position + label.len()..];
+            if let Some(value) = first_decimal(after) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn grand_list_tax(group: &[String]) -> Option<f64> {
+    for line in group {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("grand list") {
+            let after = &line[lower.find("grand list")? + "grand list".len()..];
+            let values = decimal_numbers(after);
+            if let Some(value) = values.first() {
+                return Some(*value);
+            }
+        }
+    }
+    None
+}
+
+fn group_class(group: &[String]) -> Option<String> {
+    for line in group {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("nonhomestead") && !lower.contains("homestead ")
+            || lower.contains("non-homestead")
+        {
+            return Some("nonresident".to_string());
+        }
+        if lower.contains("homestead") {
+            return Some("resident".to_string());
+        }
+    }
+    None
+}
+
+fn value_after_colon(line: &str, label: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let position = lower.find(label)?;
+    let after = &line[position + label.len()..];
+    let after = after.trim_start_matches(|character: char| {
+        character == ':' || character == '|' || character == '-' || character.is_whitespace()
+    });
+    let value = after.split('|').next().unwrap_or(after).trim();
+    clean_optional(value)
+}
+
+fn labelled_value(lines: &[String], labels: &[&str]) -> Option<String> {
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        for label in labels {
+            let Some(position) = find_label(&lower, label) else {
+                continue;
+            };
+            let after = &line[position + label.len()..];
+            if let Some(value) = clean_value(after) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn labelled_money(lines: &[String], labels: &[&str]) -> Option<i64> {
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        for label in labels {
+            let Some(position) = find_label(&lower, label) else {
+                continue;
+            };
+            let after = &line[position + label.len()..];
+            if let Some(value) = first_money(after) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn labelled_number(lines: &[String], labels: &[&str]) -> Option<f64> {
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        for label in labels {
+            let Some(position) = find_label(&lower, label) else {
+                continue;
+            };
+            let after = &line[position + label.len()..];
+            if let Some(value) = first_decimal(after) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn find_label(lower: &str, label: &str) -> Option<usize> {
+    let mut search = 0;
+    while let Some(offset) = lower[search..].find(label) {
+        let position = search + offset;
+        let end = position + label.len();
+        let before_ok = position == 0 || !lower.as_bytes()[position - 1].is_ascii_alphanumeric();
+        let after_ok = end == lower.len() || !lower.as_bytes()[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return Some(position);
+        }
+        search = end;
+    }
+    None
+}
+
+fn clean_value(after: &str) -> Option<String> {
+    let value = after.trim_start_matches(|character: char| {
+        character == ':'
+            || character == '|'
+            || character == '-'
+            || character == '='
+            || character.is_whitespace()
+    });
+    let value = value.split('|').next().unwrap_or(value).trim();
+    clean_optional(value)
+}
+
+fn clean_optional(value: &str) -> Option<String> {
+    let value = value
+        .trim()
+        .trim_matches(|character: char| character == ',' || character == ';')
+        .trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn parse_baths(lines: &[String]) -> Option<f64> {
+    let full = labelled_number(lines, &["full baths", "full bath"]);
+    let half = labelled_number(lines, &["half baths", "half bath"]);
+    if full.is_some() || half.is_some() {
+        return Some(full.unwrap_or(0.0) + half.unwrap_or(0.0) * 0.5);
+    }
+    labelled_number(
+        lines,
+        &["bathrooms", "bathroom", "total baths", "baths", "bath"],
+    )
+}
+
+fn normalize_span(value: &str) -> Option<String> {
+    let parts: Vec<&str> = value
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    Some(format!("{}-{}-{:0>5}", parts[0], parts[1], parts[2]))
+}
+
+fn text_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn first_money(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !bytes[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut end = index;
+        while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b',') {
+            end += 1;
+        }
+        let before = start.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+        let after = bytes.get(end).copied();
+        let in_date = matches!(before, Some(b'/') | Some(b'-'))
+            || matches!(after, Some(b'/')) && end + 1 < bytes.len();
+        let has_currency = before == Some(b'$');
+        let has_comma = text[start..end].contains(',');
+        let digits = text[start..end]
+            .bytes()
+            .filter(|byte| byte.is_ascii_digit())
+            .count();
+        if !in_date && (has_currency || has_comma || digits >= 4) {
+            let value: String = text[start..end]
+                .chars()
+                .filter(|character| *character != ',')
+                .collect();
+            return value.parse().ok();
+        }
+        index = end.max(index + 1);
+    }
+    None
+}
+
+fn first_decimal(text: &str) -> Option<f64> {
+    let start = text.find(|character: char| character.is_ascii_digit())?;
+    let tail = &text[start..];
+    let mut value = String::new();
+    let mut dot_seen = false;
+    for character in tail.chars() {
+        if character.is_ascii_digit() {
+            value.push(character);
+        } else if character == '.' && !dot_seen {
+            dot_seen = true;
+            value.push(character);
+        } else if character == ',' {
+            continue;
+        } else {
+            break;
+        }
+    }
+    value.parse().ok()
+}
+
+fn decimal_numbers(text: &str) -> Vec<f64> {
+    let mut values = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(|character: char| character.is_ascii_digit()) {
+        let tail = &rest[start..];
+        let mut value = String::new();
+        let mut dot_seen = false;
+        for character in tail.chars() {
+            if character.is_ascii_digit() {
+                value.push(character);
+            } else if character == '.' && !dot_seen {
+                dot_seen = true;
+                value.push(character);
+            } else if character == ',' {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if let Ok(number) = value.parse::<f64>() {
+            values.push(number);
+        }
+        let consumed = value.len();
+        if consumed == 0 {
+            break;
+        }
+        rest = &tail[consumed..];
+    }
+    values
+}
+
+fn rate_numbers(line: &str) -> Vec<f64> {
+    decimal_numbers(line)
+        .into_iter()
+        .filter(|value| (0.01..=20.0).contains(value))
+        .collect()
+}
+
+fn find_fy(lines: &[String]) -> Option<i32> {
+    let mut best = None;
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("fy") && !lower.contains("tax rate") {
+            continue;
+        }
+        let values = decimal_numbers(line);
+        for value in values {
+            let year = value as i32;
+            if (2000..=2100).contains(&year) && best.is_none_or(|current| year > current) {
+                best = Some(year);
+            }
+        }
+    }
+    best
+}
+
+fn address_matches(text: &str, address: &str) -> bool {
+    let upper = text.to_ascii_uppercase();
+    let words: Vec<String> = address
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.to_ascii_uppercase())
+        .collect();
+    let Some(number) = words
+        .iter()
+        .find(|word| word.chars().all(|c| c.is_ascii_digit()))
+    else {
+        return false;
+    };
+    if !upper
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| word == number)
+    {
+        return false;
+    }
+    const SUFFIXES: [&str; 12] = [
+        "ROAD", "RD", "STREET", "ST", "LANE", "LN", "DRIVE", "DR", "AVENUE", "AVE", "ROUTE", "RT",
+    ];
+    words
+        .iter()
+        .filter(|word| word.len() >= 4 && !SUFFIXES.contains(&word.as_str()))
+        .any(|word| upper.contains(word))
+}
+
+fn surname_token(owner: &str) -> Option<String> {
+    const STOP: [&str; 8] = ["LLC", "INC", "TRUST", "THE", "AND", "ESTATE", "OF", "C/O"];
+    owner
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| token.len() >= 3)
+        .map(str::to_ascii_uppercase)
+        .find(|token| !STOP.contains(&token.as_str()))
+}
+
+#[derive(Debug, Default)]
+struct SaleCandidate {
+    date: Option<String>,
+    price: Option<i64>,
+    book: Option<String>,
+    page: Option<String>,
+}
+
+fn find_last_sale(lines: &[String]) -> Option<SaleCandidate> {
+    let mut candidates: Vec<SaleCandidate> = Vec::new();
+
+    for (index, line) in lines.iter().enumerate() {
+        let Some(date) = find_date(line) else {
+            continue;
+        };
+        let price =
+            first_money(line).or_else(|| lines.get(index + 1).and_then(|next| first_money(next)));
+        let (book, page) = book_page_in_line(line);
+        if price.is_some() || book.is_some() {
+            candidates.push(SaleCandidate {
+                date: Some(date),
+                price,
+                book,
+                page,
+            });
+        }
+    }
+
+    if candidates.is_empty() {
+        let mut date = None;
+        let mut price = None;
+        for (index, line) in lines.iter().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            if date.is_none()
+                && (lower.contains("last sale date")
+                    || lower.contains("date sold")
+                    || lower.contains("sold date")
+                    || lower.contains("sale date"))
+            {
+                date = find_date(line)
+                    .or_else(|| lines.get(index + 1).and_then(|next| find_date(next)));
+            }
+            if price.is_none()
+                && (lower.contains("last sale price")
+                    || lower.contains("sold price")
+                    || lower.contains("sale price"))
+            {
+                price = first_money(line)
+                    .or_else(|| lines.get(index + 1).and_then(|next| first_money(next)));
+            }
+        }
+        if date.is_none() && price.is_none() {
+            return None;
+        }
+        let (book, page) = labelled_book_page(lines);
+        return Some(SaleCandidate {
+            date,
+            price,
+            book,
+            page,
+        });
+    }
+
+    candidates.sort_by(|left, right| left.date.cmp(&right.date));
+    candidates.pop()
+}
+
+fn labelled_book_page(lines: &[String]) -> (Option<String>, Option<String>) {
+    let book = labelled_value(lines, &["deed book", "book"]);
+    let page = labelled_value(lines, &["deed page", "page"]);
+    (book, page)
+}
+
+fn book_page_in_line(line: &str) -> (Option<String>, Option<String>) {
+    let lower = line.to_ascii_lowercase();
+    if !(lower.contains("book") || lower.contains("deed") || lower.contains("bk")) {
+        return (None, None);
+    }
+    let book = value_after_colon(line, "book")
+        .or_else(|| value_after_colon(line, "bk"))
+        .and_then(|value| first_money(&value))
+        .map(|value| value.to_string());
+    let page = value_after_colon(line, "page")
+        .or_else(|| value_after_colon(line, "pg"))
+        .and_then(|value| first_money(&value))
+        .map(|value| value.to_string());
+    (book, page)
+}
+
+fn find_date(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    for index in 0..bytes.len() {
+        if index + 10 > bytes.len() {
+            break;
+        }
+        // A byte offset from the loop may fall inside a UTF-8 character.
+        let Some(slice) = text.get(index..index + 10) else {
+            continue;
+        };
+        if let Some(date) = normalize_date(slice) {
+            let before_ok = index == 0 || !bytes[index - 1].is_ascii_digit();
+            if before_ok {
+                return Some(date);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_date(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 {
+        return None;
+    }
+    let (year, month, day) = if bytes[4] == b'-' && bytes[7] == b'-' {
+        (
+            value[0..4].parse::<u32>().ok()?,
+            value[5..7].parse::<u32>().ok()?,
+            value[8..10].parse::<u32>().ok()?,
+        )
+    } else if (bytes[2] == b'/' || bytes[2] == b'-') && (bytes[5] == b'/' || bytes[5] == b'-') {
+        (
+            value[6..10].parse::<u32>().ok()?,
+            value[0..2].parse::<u32>().ok()?,
+            value[3..5].parse::<u32>().ok()?,
+        )
+    } else {
+        return None;
+    };
+    if !(1900..=2100).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "listing-intel-record-facts-test-{}-{test}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const ASSESSOR: &str = "\
+Vision Government Solutions
+Property Address: 1224 MARSH FAMILY ROAD
+Owner Name: GAUDET JESSICA A
+Mblu: 285/090 11592
+Total Value: $277,700
+Building Value: $210,000
+Land Value: $67,700
+Bedrooms: 4
+Full Baths: 2
+Half Baths: 1
+Living Area: 2,287
+Year Built: 1979
+Book: 145
+Page: 322
+Owner                Price       Certificate   Book/Page   Instrument   Sale Date
+GAUDET JESSICA A     250,000     2021-0123     145/322     WARRANTY     06/15/2021
+";
+
+    const GRAND_LIST: &str = "\
+--- page 366 ---
+05/01/2025 Town of Hartford Grand List Page 366 of 1123
+----------------------------------------------------------------
+GAUDET JESSICA A | MUNICIPAL HOMESTEAD NONHOMESTEAD
+PO BOX 311 |
+|TOTAL REAL 277,700 277,700
+WILDER VT 05088-0311 |SPEC EXEMPTION 0
+TAX MAP: 12-7177 |
+PROP DESC: 101 1 FAMILY |
+911 ADDR: 1224 MARSH FAMILY ROAD |
+PARCEL ID: 11592/ SPAN: 285-090-11592 |
+HOUSESITE: 275,600 ACRES: 0.98 R1 NS |GRAND LIST 2,777.00 2,777.00
+----------------------------------------------------------------
+GAUDETTE CATHERINE T | MUNICIPAL HOMESTEAD NONHOMESTEAD
+";
+
+    const TAX_RATES: &str = "\
+FY2026 Tax Rates
+Resident: 1.0000
+Non-Resident: 0.9000
+";
+
+    #[test]
+    fn an_assessor_card_text_parses_the_labelled_fields() {
+        let facts = parse_assessor_text(ASSESSOR);
+
+        assert_eq!(facts.address.as_deref(), Some("1224 MARSH FAMILY ROAD"));
+        assert_eq!(facts.owner.as_deref(), Some("GAUDET JESSICA A"));
+        assert_eq!(facts.span.as_deref(), Some("285-090-11592"));
+        assert_eq!(facts.assessed, Some(277_700));
+        assert_eq!(facts.building_value, Some(210_000));
+        assert_eq!(facts.land_value, Some(67_700));
+        assert_eq!(facts.beds, Some(4.0));
+        assert_eq!(facts.baths, Some(2.5));
+        assert_eq!(facts.living_area_sqft, Some(2_287));
+        assert_eq!(facts.year_built, Some(1979));
+        assert_eq!(facts.last_sale_date.as_deref(), Some("2021-06-15"));
+        assert_eq!(facts.last_sale_price, Some(250_000));
+        assert_eq!(facts.book.as_deref(), Some("145"));
+        assert_eq!(facts.page.as_deref(), Some("322"));
+    }
+
+    #[test]
+    fn the_grand_list_group_is_selected_by_address() {
+        let facts = parse_grand_list_text(
+            GRAND_LIST,
+            Some("1224 Marsh Family Rd Hartford, VT 05001"),
+            None,
+            None,
+        )
+        .expect("grand list facts");
+
+        assert_eq!(facts.owner.as_deref(), Some("GAUDET JESSICA A"));
+        assert_eq!(facts.span.as_deref(), Some("285-090-11592"));
+        assert_eq!(facts.address.as_deref(), Some("1224 MARSH FAMILY ROAD"));
+        assert_eq!(facts.assessed, Some(277_700));
+        assert_eq!(facts.tax_map.as_deref(), Some("12-7177"));
+        assert_eq!(facts.acres, Some(0.98));
+    }
+
+    #[test]
+    fn a_grand_list_group_scores_the_span_and_owner() {
+        let facts = parse_grand_list_text(
+            GRAND_LIST,
+            None,
+            Some("GAUDET JESSICA A"),
+            Some("285-090-11592"),
+        )
+        .expect("grand list facts");
+
+        assert_eq!(facts.owner.as_deref(), Some("GAUDET JESSICA A"));
+        assert_eq!(facts.assessed, Some(277_700));
+    }
+
+    #[test]
+    fn the_town_rate_computes_the_tax() {
+        let dir = temp_dir("computed-tax");
+        fs::create_dir_all(dir.join("assessor/text")).unwrap();
+        fs::create_dir_all(dir.join("town/text")).unwrap();
+        fs::write(dir.join("assessor/text/assessor-card.txt"), ASSESSOR).unwrap();
+        fs::write(dir.join("town/text/grand-list.txt"), GRAND_LIST).unwrap();
+        fs::write(dir.join("town/text/tax-rates.txt"), TAX_RATES).unwrap();
+
+        let facts = collect_record_facts(&dir, Some("1224 Marsh Family Rd Hartford, VT 05001"))
+            .expect("facts");
+
+        assert_eq!(facts.assessed, Some(277_700));
+        assert_eq!(facts.tax_rate, Some(1.0));
+        assert_eq!(facts.tax, Some(2_777.0));
+        assert_eq!(facts.tax_class.as_deref(), Some("resident"));
+        assert_eq!(facts.last_sale_price, Some(250_000));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_rate_uses_the_grand_list_tax_column() {
+        let dir = temp_dir("grand-list-tax");
+        fs::create_dir_all(dir.join("town/text")).unwrap();
+        fs::write(dir.join("town/text/grand-list.txt"), GRAND_LIST).unwrap();
+
+        let facts = collect_record_facts(&dir, None).expect("facts");
+
+        assert_eq!(facts.tax, Some(2_777.0));
+        assert_eq!(facts.tax_class.as_deref(), Some("resident"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn no_text_yields_none() {
+        let dir = temp_dir("empty");
+        assert!(collect_record_facts(&dir, None).is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_nonresident_rate_is_used_when_no_resident_rate_exists() {
+        let rate = parse_tax_rate_text("FY2026\nNon-Resident: 0.9000\n").expect("rate");
+        assert_eq!(rate.rate, Some(0.9));
+        assert_eq!(rate.class, "nonresident");
+    }
+
+    #[test]
+    fn a_date_and_price_on_different_lines_is_one_sale() {
+        let text = "Sale Date\n06/15/2021\nSold Price\n$250,000\n";
+        let facts = parse_assessor_text(text);
+
+        assert_eq!(facts.last_sale_date.as_deref(), Some("2021-06-15"));
+        assert_eq!(facts.last_sale_price, Some(250_000));
+    }
+}

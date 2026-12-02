@@ -175,6 +175,39 @@ enum Command {
         /// Bathrooms, copied from the MLS or listing page.
         #[arg(long)]
         baths: Option<f64>,
+        /// SPAN, copied from a record when VCGI did not resolve one.
+        #[arg(long)]
+        span: Option<String>,
+        /// Owner of record, copied from a record.
+        #[arg(long)]
+        owner: Option<String>,
+        /// Acreage, copied from a record.
+        #[arg(long)]
+        acres: Option<f64>,
+        /// Total assessed value in dollars.
+        #[arg(long)]
+        assessed: Option<i64>,
+        /// Building value in dollars.
+        #[arg(long)]
+        building_value: Option<i64>,
+        /// Land value in dollars.
+        #[arg(long)]
+        land_value: Option<i64>,
+        /// Last sale date, for example 2021-06-15.
+        #[arg(long)]
+        last_sale_date: Option<String>,
+        /// Last sale price in dollars.
+        #[arg(long)]
+        last_sale_price: Option<i64>,
+        /// Deed book.
+        #[arg(long)]
+        book: Option<String>,
+        /// Deed page.
+        #[arg(long)]
+        page: Option<String>,
+        /// Annual tax in dollars.
+        #[arg(long)]
+        tax: Option<f64>,
         /// builder_grade, production, custom, timber, or modular. Adds the
         /// new-construction stack; needs --sqft.
         #[arg(long)]
@@ -328,6 +361,17 @@ fn run(cli: Cli) -> Result<()> {
             year,
             beds,
             baths,
+            span,
+            owner,
+            acres,
+            assessed,
+            building_value,
+            land_value,
+            last_sale_date,
+            last_sale_price,
+            book,
+            page,
+            tax,
             tier,
             ptt_year,
             assessor_paste,
@@ -356,6 +400,17 @@ fn run(cli: Cli) -> Result<()> {
             year,
             beds,
             baths,
+            span,
+            owner,
+            acres,
+            assessed,
+            building_value,
+            land_value,
+            last_sale_date,
+            last_sale_price,
+            book,
+            page,
+            tax,
             tier,
             ptt_year,
             assessor_paste,

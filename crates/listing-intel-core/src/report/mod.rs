@@ -8,10 +8,15 @@
 pub mod html;
 pub mod links;
 pub mod markdown;
+pub mod record_facts;
 pub mod records;
 pub mod town_text;
 
 pub use links::ParcelLinks;
+pub use record_facts::{
+    ASSESSOR_RECORD_SOURCE, GRAND_LIST_RECORD_SOURCE, RecordFacts, collect_record_facts,
+    parse_assessor_text, parse_grand_list_text, parse_tax_rate_text,
+};
 pub use records::{
     ASSESSOR_FILE, BIDS_FILE, CERTIFICATE_OF_OCCUPANCY_FILE, DEED_FILE, MANIFEST_FILE,
     MissingRecord, PERMITS_FILE, PLANS_DIR, PreparedRecords, RECORDS_DIR, ROAD_CLASS_FILE,
@@ -126,6 +131,34 @@ pub struct ReportData {
     pub requested_beds: Option<f64>,
     #[serde(default)]
     pub requested_baths: Option<f64>,
+    /// Deal-sheet facts the agent passed on the command line. They carry source
+    /// `requested` and fill a row only when no live source supplies it.
+    #[serde(default)]
+    pub requested_span: Option<String>,
+    #[serde(default)]
+    pub requested_owner: Option<String>,
+    #[serde(default)]
+    pub requested_acres: Option<f64>,
+    #[serde(default)]
+    pub requested_assessed: Option<i64>,
+    #[serde(default)]
+    pub requested_building_value: Option<i64>,
+    #[serde(default)]
+    pub requested_land_value: Option<i64>,
+    #[serde(default)]
+    pub requested_last_sale_date: Option<String>,
+    #[serde(default)]
+    pub requested_last_sale_price: Option<i64>,
+    #[serde(default)]
+    pub requested_book: Option<String>,
+    #[serde(default)]
+    pub requested_page: Option<String>,
+    #[serde(default)]
+    pub requested_tax: Option<f64>,
+    /// Facts read from the saved records when VCGI and the assessor card are
+    /// empty.
+    #[serde(default)]
+    pub records_facts: Option<RecordFacts>,
     pub flood: Option<FloodReport>,
     /// Notes under numbered checklist items: what was checked offline and what
     /// still needs a person. Keyed by item number.
@@ -927,27 +960,23 @@ pub(crate) const NOT_IN_PACK: &str = "not in the pack";
 /// fully known is omitted, never shown as a sentinel.
 pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
     let rows = vec![
-        deal_row("Address, SPAN, town", deal_address(data), "VCGI"),
-        deal_row("Owner, acreage", deal_owner(data), deal_owner_source(data)),
-        deal_row(
+        deal_fact_row("Address, SPAN, town", deal_address(data)),
+        deal_fact_row("Owner, acreage", deal_owner(data)),
+        deal_fact_row(
             "Building: beds, baths, living area, year built",
             deal_building(data),
-            "VGSI",
         ),
-        deal_row(
+        deal_fact_row(
             "Assessed: current, prior, reappraisal delta",
             deal_assessed(data),
-            "town grand list",
         ),
-        deal_row(
+        deal_fact_row(
             "Annual tax: class estimate, rate, prior tax",
             deal_tax(data),
-            "town grand list",
         ),
-        deal_row(
+        deal_fact_row(
             "Last sale: date, price, deed book/page",
             deal_last_sale(data),
-            "VCGI",
         ),
         deal_row("Flood: zone, SFHA yes/no", deal_flood(data), "FEMA"),
         deal_row(
@@ -976,43 +1005,142 @@ fn deal_row(item: &str, value: impl Into<String>, source: &str) -> Vec<String> {
     vec![item.to_string(), value.into(), source.to_string()]
 }
 
-fn deal_address(data: &ReportData) -> String {
-    match &data.parcel {
-        Some(parcel) => format!("{}; SPAN {}; {}", parcel.address, parcel.span, parcel.town),
-        None => NOT_IN_PACK.to_string(),
-    }
+fn deal_fact_row(item: &str, (value, source): (String, String)) -> Vec<String> {
+    deal_row(item, value, &source)
 }
 
-fn deal_owner(data: &ReportData) -> String {
-    let (owner, acres) = match (&data.town, &data.parcel) {
-        (Some(town), _) => (Some(town.current.owner.as_str()), town.current.acres),
-        (None, Some(parcel)) => (parcel.owner.as_deref(), parcel.acres),
-        (None, None) => (None, None),
-    };
-    if owner.is_none() && acres.is_none() {
-        return NOT_IN_PACK.to_string();
+/// Join source labels in order, without repeats.
+fn deal_sources(sources: &[&str]) -> String {
+    let mut joined: Vec<&str> = Vec::new();
+    for source in sources {
+        if !joined.contains(source) {
+            joined.push(source);
+        }
     }
-    let owner = owner
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(NOT_IN_PACK);
-    let acres = acres
-        .map(trim_number)
-        .unwrap_or_else(|| NOT_IN_PACK.to_string());
-    format!("{owner}; {acres} ac")
+    joined.join("; ")
 }
 
-fn deal_owner_source(data: &ReportData) -> &'static str {
-    if data.town.is_some() {
-        "town grand list"
+fn deal_address(data: &ReportData) -> (String, String) {
+    if let Some(parcel) = &data.parcel {
+        return (
+            format!("{}; SPAN {}; {}", parcel.address, parcel.span, parcel.town),
+            "VCGI".to_string(),
+        );
+    }
+
+    let records = data.records_facts.as_ref();
+    let mut parts = Vec::new();
+    let mut sources = Vec::new();
+    if let Some(address) = records.and_then(|facts| facts.address.as_deref()) {
+        parts.push(address.to_string());
+        sources.push(records.map(RecordFacts::parcel_source).unwrap_or_default());
+    }
+    let span = data
+        .requested_span
+        .as_deref()
+        .or_else(|| records.and_then(|facts| facts.span.as_deref()));
+    if let Some(span) = span {
+        parts.push(format!("SPAN {span}"));
+        if data.requested_span.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.parcel_source());
+        }
+    }
+    if parts.is_empty() {
+        (NOT_IN_PACK.to_string(), String::new())
     } else {
-        "VCGI"
+        (parts.join("; "), deal_sources(&sources))
     }
 }
 
-fn deal_building(data: &ReportData) -> String {
-    let Some(card) = &data.assessor else {
-        return NOT_IN_PACK.to_string();
+fn deal_owner(data: &ReportData) -> (String, String) {
+    if let Some(town) = &data.town {
+        let owner = town.current.owner.as_str();
+        let acres = town
+            .current
+            .acres
+            .map(trim_number)
+            .unwrap_or_else(|| NOT_IN_PACK.to_string());
+        return (
+            format!("{owner}; {acres} ac"),
+            "town grand list".to_string(),
+        );
+    }
+    if let Some(parcel) = &data.parcel {
+        let owner = parcel
+            .owner
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(NOT_IN_PACK);
+        let acres = parcel
+            .acres
+            .map(trim_number)
+            .unwrap_or_else(|| NOT_IN_PACK.to_string());
+        return (format!("{owner}; {acres} ac"), "VCGI".to_string());
+    }
+
+    let records = data.records_facts.as_ref();
+    let owner = data
+        .requested_owner
+        .as_deref()
+        .or_else(|| records.and_then(|facts| facts.owner.as_deref()));
+    let acres = data
+        .requested_acres
+        .or_else(|| records.and_then(|facts| facts.acres));
+    let mut parts = Vec::new();
+    let mut sources = Vec::new();
+    if let Some(owner) = owner.filter(|value| !value.trim().is_empty()) {
+        parts.push(owner.to_string());
+        if data.requested_owner.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.parcel_source());
+        }
+    }
+    if let Some(acres) = acres {
+        parts.push(format!("{} ac", trim_number(acres)));
+        if data.requested_acres.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.parcel_source());
+        }
+    }
+    if parts.is_empty() {
+        (NOT_IN_PACK.to_string(), String::new())
+    } else {
+        (parts.join("; "), deal_sources(&sources))
+    }
+}
+
+fn deal_building(data: &ReportData) -> (String, String) {
+    if let Some(card) = &data.assessor {
+        return (live_deal_building(card), "VGSI".to_string());
+    }
+    let Some(facts) = &data.records_facts else {
+        return (NOT_IN_PACK.to_string(), String::new());
     };
+    let mut parts = Vec::new();
+    if let Some(beds) = facts.beds {
+        parts.push(format!("{beds} beds"));
+    }
+    if let Some(baths) = facts.baths {
+        parts.push(format!("{baths} baths"));
+    }
+    if let Some(area) = facts.living_area_sqft {
+        parts.push(format!("{area} sqft"));
+    }
+    if let Some(year) = facts.year_built {
+        parts.push(format!("built {year}"));
+    }
+    if parts.is_empty() {
+        (NOT_IN_PACK.to_string(), String::new())
+    } else {
+        (parts.join("; "), facts.building_source().to_string())
+    }
+}
+
+fn live_deal_building(card: &AssessorCard) -> String {
     let beds = card
         .bedrooms
         .map(|value| format!("{value} beds"))
@@ -1034,29 +1162,108 @@ fn deal_building(data: &ReportData) -> String {
     format!("{beds}; {baths}; {area}; {year}")
 }
 
-fn deal_assessed(data: &ReportData) -> String {
-    let Some(town) = &data.town else {
-        return NOT_IN_PACK.to_string();
-    };
-    let current = town
-        .current
-        .assessed
-        .map(|value| format!("current ${}", money(value)))
-        .unwrap_or_else(|| format!("current {NOT_IN_PACK}"));
-    let prior = town
-        .prior
-        .as_ref()
-        .and_then(|row| row.assessed)
-        .map(|value| format!("prior ${}", money(value)))
-        .unwrap_or_else(|| format!("prior {NOT_IN_PACK}"));
-    let delta = town
-        .assessed_delta_pct
-        .map(|value| format!("delta {value:+.1}%"))
-        .unwrap_or_else(|| format!("delta {NOT_IN_PACK}"));
-    format!("{current}; {prior}; {delta}")
+fn deal_assessed(data: &ReportData) -> (String, String) {
+    if let Some(town) = &data.town {
+        let current = town
+            .current
+            .assessed
+            .map(|value| format!("current ${}", money(value)))
+            .unwrap_or_else(|| format!("current {NOT_IN_PACK}"));
+        let prior = town
+            .prior
+            .as_ref()
+            .and_then(|row| row.assessed)
+            .map(|value| format!("prior ${}", money(value)))
+            .unwrap_or_else(|| format!("prior {NOT_IN_PACK}"));
+        let delta = town
+            .assessed_delta_pct
+            .map(|value| format!("delta {value:+.1}%"))
+            .unwrap_or_else(|| format!("delta {NOT_IN_PACK}"));
+        return (
+            format!("{current}; {prior}; {delta}"),
+            "town grand list".to_string(),
+        );
+    }
+
+    let records = data.records_facts.as_ref();
+    let current = data
+        .requested_assessed
+        .or_else(|| records.and_then(|facts| facts.assessed));
+    let building = data
+        .requested_building_value
+        .or_else(|| records.and_then(|facts| facts.building_value));
+    let land = data
+        .requested_land_value
+        .or_else(|| records.and_then(|facts| facts.land_value));
+
+    let mut parts = Vec::new();
+    let mut sources = Vec::new();
+    if let Some(value) = current {
+        parts.push(format!("current ${}", money(value)));
+        if data.requested_assessed.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.parcel_source());
+        }
+    }
+    if let Some(value) = building {
+        parts.push(format!("building ${}", money(value)));
+        if data.requested_building_value.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.parcel_source());
+        }
+    }
+    if let Some(value) = land {
+        parts.push(format!("land ${}", money(value)));
+        if data.requested_land_value.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.parcel_source());
+        }
+    }
+    if parts.is_empty() {
+        (NOT_IN_PACK.to_string(), String::new())
+    } else {
+        (parts.join("; "), deal_sources(&sources))
+    }
 }
 
-fn deal_tax(data: &ReportData) -> String {
+fn deal_tax(data: &ReportData) -> (String, String) {
+    if data.town.is_none() {
+        return deal_tax_fallback(data);
+    }
+    (live_deal_tax(data), "town grand list".to_string())
+}
+
+fn deal_tax_fallback(data: &ReportData) -> (String, String) {
+    if let Some(tax) = data.requested_tax {
+        return (money_float(Some(tax)), "requested".to_string());
+    }
+    let Some(facts) = &data.records_facts else {
+        return (NOT_IN_PACK.to_string(), String::new());
+    };
+    let Some(tax) = facts.tax else {
+        return (NOT_IN_PACK.to_string(), String::new());
+    };
+    let class = facts.tax_class.as_deref().unwrap_or("unknown");
+    let value = match facts.tax_rate {
+        Some(rate) => {
+            let fy = facts
+                .tax_fy
+                .map(|fy| format!("FY{fy} "))
+                .unwrap_or_default();
+            format!(
+                "{fy}{class} estimate {} at rate {rate:.4}",
+                money_float(Some(tax))
+            )
+        }
+        None => format!("grand list {}", money_float(Some(tax))),
+    };
+    (value, facts.tax_source().to_string())
+}
+
+fn live_deal_tax(data: &ReportData) -> String {
     let Some(town) = &data.town else {
         return NOT_IN_PACK.to_string();
     };
@@ -1107,29 +1314,83 @@ fn deal_tax(data: &ReportData) -> String {
     format!("{tax}; {prior_tax}")
 }
 
-fn deal_last_sale(data: &ReportData) -> String {
-    let Some(transfer) = data
+fn deal_last_sale(data: &ReportData) -> (String, String) {
+    if let Some(transfer) = data
         .transfers
         .iter()
         .max_by(|left, right| left.close_date.cmp(&right.close_date))
-    else {
-        return NOT_IN_PACK.to_string();
+    {
+        let date = transfer
+            .close_date
+            .clone()
+            .unwrap_or_else(|| NOT_IN_PACK.to_string());
+        let price = transfer
+            .price
+            .map(|value| format!("${}", money(value as i64)))
+            .unwrap_or_else(|| NOT_IN_PACK.to_string());
+        let deed = match (&transfer.deed_book, &transfer.deed_page) {
+            (Some(book), Some(page)) => format!("deed {book}/{page}"),
+            (Some(book), None) => format!("deed {book}"),
+            (None, Some(page)) => format!("deed page {page}"),
+            (None, None) => format!("deed {NOT_IN_PACK}"),
+        };
+        return (format!("{date}; {price}; {deed}"), "VCGI".to_string());
+    }
+
+    let records = data.records_facts.as_ref();
+    let date = data
+        .requested_last_sale_date
+        .as_deref()
+        .or_else(|| records.and_then(|facts| facts.last_sale_date.as_deref()));
+    let price = data
+        .requested_last_sale_price
+        .or_else(|| records.and_then(|facts| facts.last_sale_price));
+    let book = data
+        .requested_book
+        .as_deref()
+        .or_else(|| records.and_then(|facts| facts.book.as_deref()));
+    let page = data
+        .requested_page
+        .as_deref()
+        .or_else(|| records.and_then(|facts| facts.page.as_deref()));
+
+    let mut parts = Vec::new();
+    let mut sources = Vec::new();
+    if let Some(date) = date {
+        parts.push(date.to_string());
+        if data.requested_last_sale_date.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.last_sale_source());
+        }
+    }
+    if let Some(price) = price {
+        parts.push(format!("${}", money(price)));
+        if data.requested_last_sale_price.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.last_sale_source());
+        }
+    }
+    let deed = match (book, page) {
+        (Some(book), Some(page)) => Some(format!("deed {book}/{page}")),
+        (Some(book), None) => Some(format!("deed {book}")),
+        (None, Some(page)) => Some(format!("deed page {page}")),
+        (None, None) => None,
     };
-    let date = transfer
-        .close_date
-        .clone()
-        .unwrap_or_else(|| NOT_IN_PACK.to_string());
-    let price = transfer
-        .price
-        .map(|value| format!("${}", money(value as i64)))
-        .unwrap_or_else(|| NOT_IN_PACK.to_string());
-    let deed = match (&transfer.deed_book, &transfer.deed_page) {
-        (Some(book), Some(page)) => format!("deed {book}/{page}"),
-        (Some(book), None) => format!("deed {book}"),
-        (None, Some(page)) => format!("deed page {page}"),
-        (None, None) => format!("deed {NOT_IN_PACK}"),
-    };
-    format!("{date}; {price}; {deed}")
+    if let Some(deed) = deed {
+        parts.push(deed);
+        if data.requested_book.is_some() || data.requested_page.is_some() {
+            sources.push("requested");
+        } else if let Some(records) = records {
+            sources.push(records.last_sale_source());
+        }
+    }
+    if parts.is_empty() {
+        (NOT_IN_PACK.to_string(), String::new())
+    } else {
+        (parts.join("; "), deal_sources(&sources))
+    }
 }
 
 fn deal_flood(data: &ReportData) -> String {
@@ -1768,6 +2029,18 @@ mod tests {
             requested_year: None,
             requested_beds: None,
             requested_baths: None,
+            requested_span: None,
+            requested_owner: None,
+            requested_acres: None,
+            requested_assessed: None,
+            requested_building_value: None,
+            requested_land_value: None,
+            requested_last_sale_date: None,
+            requested_last_sale_price: None,
+            requested_book: None,
+            requested_page: None,
+            requested_tax: None,
+            records_facts: None,
             flood: Some(flood()),
             offline_notes: std::collections::BTreeMap::new(),
             records: Some(records_report()),
