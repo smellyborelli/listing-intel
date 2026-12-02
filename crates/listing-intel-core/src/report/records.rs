@@ -159,6 +159,9 @@ enum NamePattern {
     StartsWith(&'static str),
     /// One token of the normalized name equals this string.
     Token(&'static str),
+    /// The file stem is exactly this, with the case and every separator
+    /// ignored.
+    StemEquals(&'static str),
     /// A book and page label, for example `book142_pg18`.
     BookPage,
 }
@@ -283,11 +286,16 @@ const CLASSIFY: &[ClassRule] = &[
     },
     ClassRule {
         category: RecordCategory::Permits,
+        record: "wwdocs-project",
+        label: "WWDocs project",
+        patterns: &[NamePattern::StemEquals("wwdocs-project")],
+    },
+    ClassRule {
+        category: RecordCategory::Permits,
         record: "plans",
         label: "Plans",
         patterns: &[
             NamePattern::Contains("ww-"),
-            NamePattern::Contains("ww_"),
             NamePattern::Contains("permit"),
             NamePattern::Token("plan"),
         ],
@@ -343,18 +351,29 @@ fn normalize_name(name: &str) -> String {
 /// Match a filename to the first classifier row.
 fn classify_name(name: &str) -> Option<&'static ClassRule> {
     let normalized = normalize_name(name);
+    let stem = stem_key(name);
     CLASSIFY.iter().find(|rule| {
         rule.patterns
             .iter()
-            .any(|pattern| matches_pattern(&normalized, *pattern))
+            .any(|pattern| matches_pattern(&normalized, &stem, *pattern))
     })
 }
 
-fn matches_pattern(normalized: &str, pattern: NamePattern) -> bool {
+/// The file stem with the case and every separator removed.
+fn stem_key(name: &str) -> String {
+    record_stem(name)
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn matches_pattern(normalized: &str, stem: &str, pattern: NamePattern) -> bool {
     match pattern {
         NamePattern::Contains(value) => normalized.contains(&normalize_name(value)),
         NamePattern::StartsWith(value) => normalized.starts_with(&normalize_name(value)),
         NamePattern::Token(value) => token_present(normalized, &normalize_name(value)),
+        NamePattern::StemEquals(value) => stem == stem_key(value),
         NamePattern::BookPage => matches_book_page(normalized),
     }
 }
@@ -1782,6 +1801,71 @@ mod tests {
             out.join("records/permits/plans/WW-3-3344_PLAN.pdf")
                 .is_file()
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_wwdocs_project_page_is_a_permit_record() {
+        let (dir, out, prepared) =
+            prepare_files("map-wwdocs-project", &["clerk/wwdocs-project.pdf"]);
+
+        assert!(out.join(PERMITS_FILE).is_file());
+        assert!(
+            !out.join("records/permits/plans/wwdocs-project.pdf")
+                .exists()
+        );
+        let rows: Vec<_> = prepared
+            .report
+            .rows
+            .iter()
+            .filter(|row| row.record == "wwdocs-project")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, RecordCategory::Permits);
+        assert_eq!(rows[0].file, PERMITS_FILE);
+        assert_eq!(rows[0].display, "WWDocs project");
+        assert!(!prepared.report.rows.iter().any(|row| row.record == "plans"));
+        assert!(
+            !prepared
+                .report
+                .missing
+                .iter()
+                .any(|record| record.record == "wwdocs-project")
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_wwdocs_project_stem_ignores_case_and_separators() {
+        let (dir, out, _) =
+            prepare_files("map-wwdocs-project-spaced", &["clerk/WWDocs Project.pdf"]);
+
+        assert!(out.join(PERMITS_FILE).is_file());
+        assert!(
+            !out.join("records/permits/plans/WWDocs Project.pdf")
+                .exists()
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plan_near_the_project_name_still_goes_to_plans() {
+        let (dir, out, prepared) =
+            prepare_files("map-wwdocs-plan", &["clerk/wwdocs-project-plan-1.pdf"]);
+
+        assert!(
+            out.join("records/permits/plans/wwdocs-project-plan-1.pdf")
+                .is_file()
+        );
+        assert!(!out.join(PERMITS_FILE).exists());
+        assert!(prepared.report.rows.iter().any(|row| {
+            row.record == "wwdocs-project-plan-1"
+                && row.display == "Plans"
+                && row.file == "records/permits/plans/wwdocs-project-plan-1.pdf"
+        }));
+
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -137,6 +137,7 @@ Use `--records-dir DIR` to copy one folder of saved files. The walk is recursive
 | `survey`, `plat` | Site | `survey` |
 | `siteplan`, `site-plan`, `plotplan`, `plot-plan`, `topo`, `overlay` | Site | `site-plan` |
 | `deed`, `recordhub` | Deed | `deed-index` |
+| exact stem `wwdocs-project` (case, spaces, underscores ignored) | Permits | `wwdocs-project` |
 | `ww-`, `permit`, `plan` | Permits | `plans` |
 | `assessor`, `propertycard`, `property-card`, `vgsi`, `card` | Assessor | `assessor-card` |
 | `bid`, `quote`, `contractor`, `buildcost`, `build-cost`, `builder` | Construction | `bids` |

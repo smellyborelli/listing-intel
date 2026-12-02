@@ -124,6 +124,11 @@ fn slash_path(path: &Path) -> String {
 struct MatchTokens {
     owner: Vec<String>,
     address: Vec<String>,
+    /// The first owner word: the surname that names the parcel owner. A
+    /// middle name is not a surname and can belong to another parcel.
+    strong_owner: Option<String>,
+    /// The address house number.
+    strong_address: Option<String>,
 }
 
 fn match_tokens(owner: Option<&str>, address: Option<&str>) -> MatchTokens {
@@ -135,6 +140,9 @@ fn match_tokens(owner: Option<&str>, address: Option<&str>) -> MatchTokens {
                     .iter()
                     .any(|stop| stop.eq_ignore_ascii_case(word))
             {
+                if tokens.strong_owner.is_none() {
+                    tokens.strong_owner = Some(word.to_lowercase());
+                }
                 push_token(&mut tokens.owner, word);
             }
         }
@@ -144,6 +152,9 @@ fn match_tokens(owner: Option<&str>, address: Option<&str>) -> MatchTokens {
         let mut house_number_seen = false;
         for word in words(street) {
             if !house_number_seen && word.chars().all(|character| character.is_ascii_digit()) {
+                if tokens.strong_address.is_none() {
+                    tokens.strong_address = Some(word.to_lowercase());
+                }
                 push_token(&mut tokens.address, word);
                 house_number_seen = true;
             } else if word.chars().count() > 3 {
@@ -205,8 +216,14 @@ fn kind_for_stem(stem: &str) -> DocumentKind {
 }
 
 fn excerpt_for(kind: DocumentKind, lines: &[&str], tokens: &MatchTokens) -> (String, bool) {
-    let mut matches = matching_lines(lines, &tokens.owner);
-    matches.extend(matching_address_lines(lines, &tokens.address));
+    // The surname and the house number name this parcel. A middle name or a
+    // street word can select another parcel, so the strong tokens win when
+    // the file carries one.
+    let mut matches = strong_matching_lines(lines, tokens);
+    if matches.is_empty() {
+        matches = matching_lines(lines, &tokens.owner);
+        matches.extend(matching_address_lines(lines, &tokens.address));
+    }
     matches.sort_unstable();
     matches.dedup();
 
@@ -222,6 +239,17 @@ fn excerpt_for(kind: DocumentKind, lines: &[&str], tokens: &MatchTokens) -> (Str
     };
     let windows = merge_windows(&matches, before, after, usize::MAX, lines.len());
     (lines_from_windows(lines, &windows, cap), true)
+}
+
+/// The lines that carry the surname or the house number: the two tokens that
+/// name this parcel and not its neighbours.
+fn strong_matching_lines(lines: &[&str], tokens: &MatchTokens) -> Vec<usize> {
+    let owner = tokens.strong_owner.iter().cloned().collect::<Vec<_>>();
+    let mut matches = matching_lines(lines, &owner);
+    if let Some(number) = &tokens.strong_address {
+        matches.extend(matching_lines(lines, std::slice::from_ref(number)));
+    }
+    matches
 }
 
 fn matching_lines(lines: &[&str], tokens: &[String]) -> Vec<usize> {
@@ -402,6 +430,69 @@ ROW 05
 
         assert!(matched);
         assert!(excerpt.contains("TEST OWNER"));
+    }
+
+    #[test]
+    fn a_common_middle_name_does_not_select_another_parcel() {
+        // The subject owner carries NORTHGATE as a middle name. The earlier
+        // parcel's owner is NORTHGATE too, so an any-token match selects the
+        // wrong parcel and the earlier window fills the cap.
+        let text = "\
+Grand list 2026
+ROW 01
+ROW 02
+NORTHGATE E FAMILY TRUST 1200 SAMPLE HOLLOW ROAD 111000
+ROW 04
+ROW 05
+ROW 06
+ROW 07
+ROW 08
+ROW 09
+ROW 10
+ROW 11
+ROW 12
+ROW 13
+QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE 4088 SAMPLE ROAD 250000
+ROW 15
+ROW 16
+";
+
+        let (excerpt, matched) = excerpt(
+            DocumentKind::GrandList,
+            text,
+            Some("QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE"),
+            Some("4088 Sample Road, Sample, VT 05068"),
+        );
+
+        assert!(matched);
+        assert!(excerpt.contains("QUARRY LILLA M NORTHGATE"));
+        assert!(excerpt.contains("4088 SAMPLE ROAD"));
+        assert!(!excerpt.contains("NORTHGATE E FAMILY TRUST"));
+        assert!(!excerpt.contains("1200 SAMPLE HOLLOW ROAD"));
+    }
+
+    #[test]
+    fn a_middle_name_matches_when_the_surname_is_absent() {
+        // No surname and no house number in the file: the any-token fallback
+        // still finds the document, so a misspelled surname is not a blank.
+        let text = "\
+Grand list 2026
+ROW 01
+ROW 02
+LILLA M NORTHGATE 99 OTHER ROAD 111000
+ROW 04
+ROW 05
+";
+
+        let (excerpt, matched) = excerpt(
+            DocumentKind::GrandList,
+            text,
+            Some("QUARRY LILLA M NORTHGATE"),
+            Some("4088 Sample Road"),
+        );
+
+        assert!(matched);
+        assert!(excerpt.contains("LILLA M NORTHGATE"));
     }
 
     #[test]

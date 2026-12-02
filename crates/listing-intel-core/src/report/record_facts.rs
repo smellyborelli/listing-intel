@@ -432,6 +432,16 @@ pub struct ParsedRate {
     pub fy: Option<i32>,
 }
 
+/// Labels for the non-resident class. `non-resident` contains `resident`,
+/// so these are stripped before a line is tested for the resident label.
+const NONRESIDENT_LABELS: [&str; 5] = [
+    "non-resident",
+    "non resident",
+    "nonresident",
+    "non-res",
+    "nonres",
+];
+
 /// Parse the first or resident rate on the town rate text.
 pub fn parse_tax_rate_text(text: &str) -> Option<ParsedRate> {
     let lines = text_lines(text);
@@ -446,11 +456,27 @@ pub fn parse_tax_rate_text(text: &str) -> Option<ParsedRate> {
         let Some(first) = numbers.first().copied() else {
             continue;
         };
-        if lower.contains("non-res") || lower.contains("nonres") || lower.contains("non resident") {
+        let has_nonresident = NONRESIDENT_LABELS.iter().any(|label| lower.contains(label));
+        let mut resident_text = lower.clone();
+        for label in NONRESIDENT_LABELS {
+            resident_text = resident_text.replace(label, " ");
+        }
+        let has_resident =
+            resident_text.contains("resident") || resident_text.contains("homestead");
+        if has_nonresident && has_resident {
+            // One sentence carries both labels, so the first rate is the
+            // resident rate and the second is the non-resident rate.
+            if resident.is_none() {
+                resident = Some(first);
+            }
+            if nonresident.is_none() {
+                nonresident = numbers.get(1).copied();
+            }
+        } else if has_nonresident {
             if nonresident.is_none() {
                 nonresident = Some(first);
             }
-        } else if lower.contains("resident") || lower.contains("homestead") {
+        } else if has_resident {
             if resident.is_none() {
                 resident = Some(first);
             }
@@ -928,7 +954,9 @@ fn find_fy(lines: &[String]) -> Option<i32> {
 
 fn address_matches(text: &str, address: &str) -> bool {
     let upper = text.to_ascii_uppercase();
-    let words: Vec<String> = address
+    // The town after the comma is not a street word.
+    let street = address.split(',').next().unwrap_or(address);
+    let words: Vec<String> = street
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(|word| word.to_ascii_uppercase())
@@ -948,10 +976,15 @@ fn address_matches(text: &str, address: &str) -> bool {
     const SUFFIXES: [&str; 12] = [
         "ROAD", "RD", "STREET", "ST", "LANE", "LN", "DRIVE", "DR", "AVENUE", "AVE", "ROUTE", "RT",
     ];
-    words
+    let distinctive: Vec<&String> = words
         .iter()
+        .filter(|word| !word.chars().all(|character| character.is_ascii_digit()))
         .filter(|word| word.len() >= 4 && !SUFFIXES.contains(&word.as_str()))
-        .any(|word| upper.contains(word))
+        .collect();
+    // A route address such as `4088 VT RT 14` leaves no street word to test;
+    // the whole-token house number alone names the parcel. A street word that
+    // does remain must still match, so the number cannot select another road.
+    distinctive.is_empty() || distinctive.iter().any(|word| upper.contains(word.as_str()))
 }
 
 fn surname_token(owner: &str) -> Option<String> {
@@ -1148,6 +1181,42 @@ HOUSESITE: 275,600 ACRES: 0.98 R1 NS |GRAND LIST 2,777.00 2,777.00
 GAUDETTE CATHERINE T | MUNICIPAL HOMESTEAD NONHOMESTEAD
 ";
 
+    /// Two synthetic parcels on a route: an unrelated owner first, then the
+    /// subject at `4088 VT RT 14`.
+    const GRAND_LIST_ROUTE: &str = "\
+--- page 1 ---
+SAMPLE TOWN 2026 GRAND LIST
+----------------------------------------------------------------
+NORTHGATE E FAMILY TRUST | MUNICIPAL HOMESTEAD NONHOMESTEAD
+PO BOX 9 |
+|TOTAL REAL 111,000 111,000
+SAMPLE VT 05068-0009 |SPEC EXEMPTION 0
+TAX MAP: 01-1001 |
+PROP DESC: 101 1 FAMILY |
+911 ADDR: 1200 SAMPLE HOLLOW ROAD |
+PARCEL ID: 1001/ SPAN: 999-999-10001 |
+HOUSESITE: 100,000 ACRES: 2.00 R1 NS |GRAND LIST 1,110.00 1,110.00
+OWNER MAIL: PO BOX 9 SAMPLE VT |
+DEED: BOOK 100 PAGE 10 |
+SALE DATE: 01/02/2020 |
+SALE PRICE: 90,000 |
+----------------------------------------------------------------
+QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE | MUNICIPAL HOMESTEAD NONHOMESTEAD
+PO BOX 44 |
+|TOTAL REAL 250,000 250,000
+SAMPLE VT 05068-0044 |SPEC EXEMPTION 0
+TAX MAP: 02-2002 |
+PROP DESC: 101 1 FAMILY |
+911 ADDR: 4088 VT RT 14 |
+PARCEL ID: 2002/ SPAN: 999-999-10002 |
+HOUSESITE: 240,000 ACRES: 3.00 R1 NS |GRAND LIST 2,500.00 2,500.00
+OWNER MAIL: PO BOX 44 SAMPLE VT |
+DEED: BOOK 200 PAGE 20 |
+SALE DATE: 02/03/2021 |
+SALE PRICE: 200,000 |
+----------------------------------------------------------------
+";
+
     const TAX_RATES: &str = "\
 FY2026 Tax Rates
 Resident: 1.0000
@@ -1190,6 +1259,63 @@ Non-Resident: 0.9000
         assert_eq!(facts.assessed, Some(277_700));
         assert_eq!(facts.tax_map.as_deref(), Some("12-7177"));
         assert_eq!(facts.acres, Some(0.98));
+    }
+
+    #[test]
+    fn a_route_address_selects_the_subject_grand_list_group() {
+        let facts = parse_grand_list_text(
+            GRAND_LIST_ROUTE,
+            Some("4088 VT Route 14, Millbrook, VT 05068"),
+            None,
+            None,
+        )
+        .expect("grand list facts");
+
+        assert_eq!(
+            facts.owner.as_deref(),
+            Some("QUARRY LILLA M NORTHGATE & STORM & LUCINDA MILNE")
+        );
+        assert_eq!(facts.address.as_deref(), Some("4088 VT RT 14"));
+        assert_eq!(facts.span.as_deref(), Some("999-999-10002"));
+        assert_eq!(facts.assessed, Some(250_000));
+    }
+
+    #[test]
+    fn a_route_address_matches_on_the_house_number_alone() {
+        // `VT RT 14` leaves no street word after the suffix, so the house
+        // number is the only token that can match.
+        assert!(address_matches(
+            "911 ADDR: 40 VT RT 14 |",
+            "40 VT Route 14, Sample, VT 05068"
+        ));
+        assert!(!address_matches(
+            "911 ADDR: 4088 VT RT 14 |",
+            "40 VT Route 14, Sample, VT 05068"
+        ));
+    }
+
+    #[test]
+    fn a_street_word_still_guards_the_house_number() {
+        assert!(address_matches(
+            "911 ADDR: 40 SAMPLE ROAD |",
+            "40 Sample Road, Sample, VT 05068"
+        ));
+        assert!(!address_matches(
+            "911 ADDR: 40 SAMPLE ROAD |",
+            "40 Other Road, Sample, VT 05068"
+        ));
+    }
+
+    #[test]
+    fn a_sentence_with_both_rate_labels_keeps_the_first_rate_resident() {
+        let text = "FY2026 Tax Rates\n\
+set the homestead tax rates at $1.7372 and the non-resident tax rate at $1.9333\n";
+
+        let rate = parse_tax_rate_text(text).expect("rate");
+
+        assert_eq!(rate.rate, Some(1.7372));
+        assert_eq!(rate.class, "resident");
+        assert_eq!(rate.fy, Some(2026));
     }
 
     #[test]
