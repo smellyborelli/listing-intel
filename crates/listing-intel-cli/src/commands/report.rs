@@ -10,9 +10,9 @@ use listing_intel_core::{
     PermitStatus, RecordContext, RecordSources, RentalCsvSource, RentalsOptions, ReportData,
     ReportGap, Result, SURVEY_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE, ZONING_FILE,
     analyze, analyze_rentals, build_stack, canonical_zip_url, collect_town_text, default_cache_dir,
-    default_town_cache_dir, lookup_town, not_configured_gap, offline_report, parse_assessor_card,
-    parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today, slug_from_address,
-    supplied_canonical, town_config, transfers_for_span, zip_from_address,
+    default_town_cache_dir, load_active, lookup_town, not_configured_gap, offline_report,
+    parse_assessor_card, parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today,
+    slug_from_address, supplied_canonical, town_config, transfers_for_span, zip_from_address,
 };
 
 use super::cards::WWDOCS_ORIGIN;
@@ -25,6 +25,7 @@ pub struct ReportArgs {
     pub town: Option<String>,
     pub zip: Option<String>,
     pub csv: Option<PathBuf>,
+    pub active_csv: Option<PathBuf>,
     pub rentals_csv: Option<PathBuf>,
     pub subject_sqft: Option<f64>,
     pub sqft: Option<u32>,
@@ -212,6 +213,21 @@ pub fn run(args: ReportArgs) -> Result<()> {
         }
     } else {
         gaps.push(missing_comps_gap());
+    }
+
+    let mut active_comps = None;
+    let mut active_comps_retrieved_at = None;
+    if let Some(csv) = &args.active_csv {
+        match load_active(csv) {
+            Ok(report) => {
+                active_comps = Some(report);
+                active_comps_retrieved_at = Some(generated_at.clone());
+            }
+            Err(error) => gaps.push(ReportGap {
+                section: "Active competition".to_string(),
+                message: error.to_string(),
+            }),
+        }
     }
 
     let mut rentals = None;
@@ -542,6 +558,8 @@ pub fn run(args: ReportArgs) -> Result<()> {
         comps,
         comps_retrieved_at,
         csv_path,
+        active_comps,
+        active_comps_retrieved_at,
         rentals,
         rentals_retrieved_at,
         rentals_csv_path,

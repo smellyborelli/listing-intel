@@ -59,6 +59,9 @@ enum Command {
         /// Path to the MLS CSV export.
         #[arg(long)]
         csv: PathBuf,
+        /// Path to the MLS active/pending CSV export.
+        #[arg(long)]
+        active_csv: Option<PathBuf>,
         /// Remove this address from the comp set and report it as the subject.
         #[arg(long)]
         subject_address: Option<String>,
@@ -148,6 +151,9 @@ enum Command {
         /// Path to the MLS CSV export.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Path to the MLS active/pending CSV export.
+        #[arg(long)]
+        active_csv: Option<PathBuf>,
         /// Path to the rental CSV export.
         #[arg(long)]
         rentals_csv: Option<PathBuf>,
@@ -237,6 +243,7 @@ fn run(cli: Cli) -> Result<()> {
         } => run_ptt(&span, year, json, cache_dir),
         Command::Comps {
             csv,
+            active_csv,
             subject_address,
             subject_sqft,
             months,
@@ -244,6 +251,7 @@ fn run(cli: Cli) -> Result<()> {
             json,
         } => commands::comps::run(CompsArgs {
             csv,
+            active_csv,
             subject_address,
             subject_sqft,
             months,
@@ -299,6 +307,7 @@ fn run(cli: Cli) -> Result<()> {
             town,
             zip,
             csv,
+            active_csv,
             rentals_csv,
             subject_sqft,
             sqft,
@@ -322,6 +331,7 @@ fn run(cli: Cli) -> Result<()> {
             town,
             zip,
             csv,
+            active_csv,
             rentals_csv,
             subject_sqft,
             sqft,

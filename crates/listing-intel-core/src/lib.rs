@@ -16,9 +16,10 @@ pub use build::{
     OptionalSite, SiteItem, Tier, TierLine, TierTable, VALID_TIERS, Wages, build_stack,
     build_stack_with, load_build_costs,
 };
+pub use comps::active::load as load_active;
 pub use comps::{
-    CompsOptions, CompsReport, CompsSource, CompsStats, CsvSource, DateWindow, Gap, LoadedComps,
-    analyze,
+    ActiveCounts, ActiveReport, ActiveStats, CompsOptions, CompsReport, CompsSource, CompsStats,
+    CsvSource, DateWindow, Gap, LoadedComps, analyze, is_active_status,
 };
 pub use error::{Error, Result};
 pub use ocr::{extract_text, helper_path};
@@ -84,7 +85,7 @@ mod tests {
     use super::version;
 
     #[test]
-    fn version_is_0_5_1() {
-        assert_eq!(version(), "0.5.1");
+    fn version_is_0_5_2() {
+        assert_eq!(version(), "0.5.2");
     }
 }

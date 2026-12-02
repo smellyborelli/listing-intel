@@ -89,6 +89,16 @@ pub fn compute(comps: &[CompResult], adjusted: bool) -> CompsStats {
         } else {
             None
         },
+        lower_quartile_size_adjusted_price: if adjusted {
+            quantile(&adjusted_prices, 0.25)
+        } else {
+            None
+        },
+        upper_quartile_size_adjusted_price: if adjusted {
+            quantile(&adjusted_prices, 0.75)
+        } else {
+            None
+        },
         size_adjustment_label: adjusted.then(|| "size-only naive adjustment".to_string()),
     }
 }
@@ -112,6 +122,9 @@ mod tests {
                 sqft,
                 year_built: None,
                 lot_acres: None,
+                listing_date: None,
+                property_type: None,
+                mls_id: None,
                 source: "csv".to_string(),
             },
             size_adjusted_price: None,
@@ -153,7 +166,31 @@ mod tests {
         assert_eq!(stats.median_dom, Some(40.0));
         assert!((stats.median_list_to_sale_ratio.unwrap() - 450_000.0 / 460_000.0).abs() < 1e-12);
         assert_eq!(stats.median_size_adjusted_price, None);
+        assert_eq!(stats.lower_quartile_size_adjusted_price, None);
+        assert_eq!(stats.upper_quartile_size_adjusted_price, None);
         assert_eq!(stats.size_adjustment_label, None);
+    }
+
+    #[test]
+    fn size_adjusted_quartiles_use_the_adjusted_prices() {
+        let mut comps = vec![
+            comp(300_000.0, Some(1500.0), Some(40), Some(310_000.0)),
+            comp(450_000.0, Some(2000.0), Some(25), Some(460_000.0)),
+            comp(250_000.0, Some(1000.0), Some(60), Some(255_000.0)),
+        ];
+        for (comp, adjusted) in comps.iter_mut().zip([300_000.0, 337_500.0, 375_000.0]) {
+            comp.size_adjusted_price = Some(adjusted);
+        }
+
+        let stats = compute(&comps, true);
+
+        assert_eq!(stats.median_size_adjusted_price, Some(337_500.0));
+        assert_eq!(stats.lower_quartile_size_adjusted_price, Some(318_750.0));
+        assert_eq!(stats.upper_quartile_size_adjusted_price, Some(356_250.0));
+        assert_eq!(
+            stats.size_adjustment_label.as_deref(),
+            Some("size-only naive adjustment")
+        );
     }
 
     #[test]

@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::build::BuildStack;
-use crate::comps::CompsReport;
+use crate::comps::{ActiveReport, CompsReport};
 use crate::error::{Error, Result};
 use crate::offline::OfflineReport;
 use crate::rentals::RentalsReport;
@@ -105,6 +105,9 @@ pub struct ReportData {
     pub comps: Option<CompsReport>,
     pub comps_retrieved_at: Option<String>,
     pub csv_path: Option<String>,
+    /// Active and pending competition; `None` when no active CSV was passed.
+    pub active_comps: Option<ActiveReport>,
+    pub active_comps_retrieved_at: Option<String>,
     pub rentals: Option<RentalsReport>,
     pub rentals_retrieved_at: Option<String>,
     pub rentals_csv_path: Option<String>,
@@ -1172,6 +1175,12 @@ mod tests {
         .expect("sample comps")
     }
 
+    fn active_comps() -> ActiveReport {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/comps/prime-active.csv");
+        crate::comps::active::load(&path).expect("prime active comps")
+    }
+
     fn rentals() -> RentalsReport {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rentals/sample.csv");
@@ -1311,6 +1320,8 @@ mod tests {
             comps: Some(comps()),
             comps_retrieved_at: Some("2026-11-30".to_string()),
             csv_path: Some("fixtures/comps/sample.csv".to_string()),
+            active_comps: Some(active_comps()),
+            active_comps_retrieved_at: Some("2026-11-30".to_string()),
             rentals: Some(rentals()),
             rentals_retrieved_at: Some("2026-11-30".to_string()),
             rentals_csv_path: Some("fixtures/rentals/sample.csv".to_string()),
@@ -1369,6 +1380,62 @@ mod tests {
         ] {
             assert!(text.contains(section), "missing {section}");
         }
+    }
+
+    #[test]
+    fn the_active_competition_section_renders_its_table() {
+        let text = markdown::render(&data());
+
+        assert!(text.contains("## Active competition"));
+        assert!(text.contains(
+            "| Address | Listing date | List price | $/sqft | Beds | Baths | Sqft | DOM | Type |"
+        ));
+        assert!(text.contains("500 Test Road"));
+        assert!(text.contains("2026-06-01"));
+        assert!(text.contains("$350,000"));
+    }
+
+    #[test]
+    fn the_active_section_is_omitted_when_no_active_csv_was_passed() {
+        let mut data = data();
+        data.active_comps = None;
+
+        assert!(!markdown::render(&data).contains("## Active competition"));
+        assert!(!html::render(&data).contains("<h2>Active competition</h2>"));
+    }
+
+    #[test]
+    fn the_sold_table_adds_list_price_ratio_year_and_lot() {
+        let text = markdown::render(&data());
+
+        assert!(text.contains(
+            "| Address | Close date | Price | $/sqft | Beds | Baths | Sqft | DOM | List price | Sold/list | Year | Lot |"
+        ));
+        assert!(text.contains("| List price | Sold/list | Year | Lot |"));
+    }
+
+    #[test]
+    fn the_size_adjusted_range_and_full_cma_render() {
+        let mut data = data();
+        data.comps = Some(
+            crate::comps::analyze(
+                &CsvSource::new(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../fixtures/comps/prime-sold.csv"),
+                ),
+                &CompsOptions {
+                    subject_sqft: Some(1500.0),
+                    as_of: Some("2026-11-30".to_string()),
+                    ..CompsOptions::default()
+                },
+            )
+            .expect("prime sold comps"),
+        );
+        let text = markdown::render(&data);
+
+        assert!(text.contains("Suggested range (size-only):"));
+        assert!(text.contains("the agent must review"));
+        assert!(text.contains("### Full CMA"));
     }
 
     #[test]
@@ -1751,6 +1818,7 @@ mod tests {
             "deed",
             "offline_notes",
             "comps",
+            "active_comps",
             "rentals",
             "market",
             "build",

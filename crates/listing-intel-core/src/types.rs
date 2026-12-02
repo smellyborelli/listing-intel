@@ -63,6 +63,10 @@ pub struct Comp {
     pub sqft: Option<f64>,
     pub year_built: Option<i32>,
     pub lot_acres: Option<f64>,
+    /// Active rows only; sold rows leave this `None`.
+    pub listing_date: Option<String>,
+    pub property_type: Option<String>,
+    pub mls_id: Option<String>,
     /// The layer the row came from. `csv` in v0.1.
     pub source: String,
 }

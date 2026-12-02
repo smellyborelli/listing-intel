@@ -24,6 +24,7 @@ pub enum Column {
     CloseDate,
     ClosePrice,
     ListPrice,
+    ListingDate,
     Dom,
     Beds,
     Baths,
@@ -35,12 +36,13 @@ pub enum Column {
 }
 
 impl Column {
-    pub const ALL: [Column; 13] = [
+    pub const ALL: [Column; 14] = [
         Column::Address,
         Column::Status,
         Column::CloseDate,
         Column::ClosePrice,
         Column::ListPrice,
+        Column::ListingDate,
         Column::Dom,
         Column::Beds,
         Column::Baths,
@@ -58,6 +60,22 @@ impl Column {
         Column::ClosePrice,
     ];
 
+    /// Required for an active/pending export.
+    pub const ACTIVE_REQUIRED: [Column; 3] = [Column::Address, Column::Status, Column::ListPrice];
+
+    /// Optional fields an active/pending export may carry.
+    pub const ACTIVE_OPTIONAL: [Column; 9] = [
+        Column::ListingDate,
+        Column::Dom,
+        Column::Beds,
+        Column::Baths,
+        Column::Sqft,
+        Column::YearBuilt,
+        Column::LotAcres,
+        Column::PropertyType,
+        Column::MlsId,
+    ];
+
     /// Canonical name used in output and error messages.
     pub fn name(self) -> &'static str {
         match self {
@@ -66,6 +84,7 @@ impl Column {
             Column::CloseDate => "close_date",
             Column::ClosePrice => "close_price",
             Column::ListPrice => "list_price",
+            Column::ListingDate => "listing_date",
             Column::Dom => "dom",
             Column::Beds => "beds",
             Column::Baths => "baths",
@@ -80,19 +99,45 @@ impl Column {
     /// Accepted header spellings besides the canonical name.
     pub fn aliases(self) -> &'static [&'static str] {
         match self {
-            Column::Address => &["property_address", "street_address"],
+            Column::Address => &[
+                "property_address",
+                "street_address",
+                "street address",
+                "property address",
+            ],
             Column::Status => &["listing_status", "sale_status"],
-            Column::CloseDate => &["sold_date", "sale_date", "close date"],
-            Column::ClosePrice => &["sold_price", "sale_price", "close price"],
-            Column::ListPrice => &["asking_price"],
-            Column::Dom => &["days_on_market", "days on market"],
-            Column::Beds => &["bedrooms", "bd"],
-            Column::Baths => &["bathrooms", "ba"],
-            Column::Sqft => &["living_area", "living area", "square_feet"],
+            Column::CloseDate => &[
+                "sold_date",
+                "sale_date",
+                "close date",
+                "sold date",
+                "closing date",
+            ],
+            Column::ClosePrice => &["sold_price", "sale_price", "close price", "sold price"],
+            Column::ListPrice => &["asking_price", "list price"],
+            Column::ListingDate => &["listing date", "list_date", "date listed"],
+            Column::Dom => &["days_on_market", "days on market", "dom"],
+            Column::Beds => &["bedrooms", "bd", "bdrms", "br"],
+            Column::Baths => &["bathrooms", "ba", "bath", "baths"],
+            Column::Sqft => &[
+                "living_area",
+                "living area",
+                "square_feet",
+                "sq ft",
+                "sq. ft.",
+                "living sq ft",
+                "living sqft",
+            ],
             Column::YearBuilt => &["year built", "yr_built"],
-            Column::LotAcres => &["acres", "lot_size", "lot size"],
-            Column::PropertyType => &["type", "prop_type"],
-            Column::MlsId => &["listing_id", "mls_number"],
+            Column::LotAcres => &[
+                "acres",
+                "lot_size",
+                "lot size",
+                "lot acres",
+                "lot size acres",
+            ],
+            Column::PropertyType => &["type", "prop_type", "prop type", "property class"],
+            Column::MlsId => &["listing_id", "mls_number", "mls #", "mls#", "mls number"],
         }
     }
 
@@ -159,7 +204,12 @@ pub fn parse_reader<R: Read>(reader: R) -> Result<LoadedComps> {
     if headers.is_empty() || headers.iter().all(str::is_empty) {
         return Err(Error::BadInput("CSV has no header row".to_string()));
     }
-    let index = HeaderIndex::parse(&headers)?;
+    let optional: Vec<Column> = Column::ALL
+        .iter()
+        .copied()
+        .filter(|column| !column.is_required() && *column != Column::ListingDate)
+        .collect();
+    let index = HeaderIndex::parse(&headers, &Column::REQUIRED, &optional)?;
 
     let mut rows = Vec::new();
     for record in parser.records() {
@@ -176,13 +226,17 @@ pub fn parse_reader<R: Read>(reader: R) -> Result<LoadedComps> {
     })
 }
 
-struct HeaderIndex {
+pub(crate) struct HeaderIndex {
     positions: HashMap<Column, usize>,
-    missing_optional: Vec<Column>,
+    pub(crate) missing_optional: Vec<Column>,
 }
 
 impl HeaderIndex {
-    fn parse(headers: &StringRecord) -> Result<Self> {
+    pub(crate) fn parse(
+        headers: &StringRecord,
+        required: &[Column],
+        optional: &[Column],
+    ) -> Result<Self> {
         let mut positions = HashMap::new();
         for (index, header) in headers.iter().enumerate() {
             if let Some(column) = column_for_header(header) {
@@ -190,7 +244,7 @@ impl HeaderIndex {
             }
         }
 
-        let missing_required: Vec<&str> = Column::REQUIRED
+        let missing_required: Vec<&str> = required
             .iter()
             .filter(|column| !positions.contains_key(column))
             .map(|column| column.name())
@@ -202,9 +256,9 @@ impl HeaderIndex {
             )));
         }
 
-        let missing_optional = Column::ALL
+        let missing_optional = optional
             .iter()
-            .filter(|column| !column.is_required() && !positions.contains_key(column))
+            .filter(|column| !positions.contains_key(column))
             .copied()
             .collect();
 
@@ -214,7 +268,7 @@ impl HeaderIndex {
         })
     }
 
-    fn field<'a>(&self, record: &'a StringRecord, column: Column) -> &'a str {
+    pub(crate) fn field<'a>(&self, record: &'a StringRecord, column: Column) -> &'a str {
         self.positions
             .get(&column)
             .and_then(|index| record.get(*index))
@@ -235,8 +289,21 @@ impl HeaderIndex {
             sqft: parse_number(self.field(record, Column::Sqft)),
             year_built: parse_i32(self.field(record, Column::YearBuilt)),
             lot_acres: parse_number(self.field(record, Column::LotAcres)),
+            listing_date: None,
+            property_type: non_empty(self.field(record, Column::PropertyType)),
+            mls_id: non_empty(self.field(record, Column::MlsId)),
             source: "csv".to_string(),
         }
+    }
+}
+
+/// A non-empty trimmed cell, or `None`.
+pub(crate) fn non_empty(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw.to_string())
     }
 }
 
@@ -270,6 +337,20 @@ pub fn is_sold(status: &str) -> bool {
     status.contains("sold") || status.contains("closed") || status == "sld" || status == "c"
 }
 
+/// An active/pending row is one whose status names live competition.
+pub fn is_active_status(status: &str) -> bool {
+    let status = status.trim().to_ascii_lowercase();
+    [
+        "active",
+        "pending",
+        "coming soon",
+        "backup",
+        "under contract",
+    ]
+    .iter()
+    .any(|token| status.contains(token))
+}
+
 /// Strip `$`, commas, and whitespace, then parse.
 pub fn parse_price(raw: &str) -> Option<f64> {
     let cleaned: String = raw
@@ -293,7 +374,7 @@ pub(crate) fn parse_number(raw: &str) -> Option<f64> {
     cleaned.parse().ok()
 }
 
-fn parse_u32(raw: &str) -> Option<u32> {
+pub(crate) fn parse_u32(raw: &str) -> Option<u32> {
     parse_number(raw).and_then(|value| {
         if value >= 0.0 && value.fract() == 0.0 && value <= u32::MAX as f64 {
             Some(value as u32)
@@ -303,7 +384,7 @@ fn parse_u32(raw: &str) -> Option<u32> {
     })
 }
 
-fn parse_i32(raw: &str) -> Option<i32> {
+pub(crate) fn parse_i32(raw: &str) -> Option<i32> {
     parse_number(raw).and_then(|value| {
         if value.fract() == 0.0 && value >= i32::MIN as f64 && value <= i32::MAX as f64 {
             Some(value as i32)
@@ -371,6 +452,39 @@ mod tests {
         assert_eq!(comp.year_built, Some(1995));
         assert_eq!(comp.lot_acres, Some(0.5));
         assert_eq!(comp.source, "csv");
+    }
+
+    #[test]
+    fn primemls_headers_parse_and_leave_listing_date_none_for_sold_rows() {
+        let csv = concat!(
+            "MLS #,Street Address,Property Class,Sold Price,Sold Date,List Price,",
+            "Days on Market,Bdrms,Bath,Living Sq Ft,Year Built,Lot Size Acres,Listing Status\n",
+            "P001,100 Test Road,Single Family,\"$295,000\",2026-01-10,\"$300,000\",30,3,2.5,\"1,500\",1995,1.10,Sold\n",
+        );
+        let comp = &load(csv).rows[0];
+
+        assert_eq!(comp.address, "100 Test Road");
+        assert_eq!(comp.close_date.as_deref(), Some("2026-01-10"));
+        assert_eq!(comp.close_price, 295_000.0);
+        assert_eq!(comp.list_price, Some(300_000.0));
+        assert_eq!(comp.beds, Some(3.0));
+        assert_eq!(comp.baths, Some(2.5));
+        assert_eq!(comp.sqft, Some(1500.0));
+        assert_eq!(comp.lot_acres, Some(1.1));
+        assert_eq!(comp.property_type.as_deref(), Some("Single Family"));
+        assert_eq!(comp.mls_id.as_deref(), Some("P001"));
+        assert_eq!(comp.listing_date, None);
+    }
+
+    #[test]
+    fn primemls_square_foot_spellings_match() {
+        for header in ["Sq Ft", "Sq. Ft.", "Living Sq Ft", "Living Sqft", "SQFT"] {
+            let csv = format!(
+                "address,status,close_date,close_price,{header}\n1 A Way,sold,2026-01-01,100000,1500\n"
+            );
+            let loaded = parse_reader(csv.as_bytes()).expect("parse");
+            assert_eq!(loaded.rows[0].sqft, Some(1500.0), "header {header}");
+        }
     }
 
     #[test]

@@ -36,6 +36,7 @@ pub fn render(data: &ReportData) -> String {
     section_permits(&mut out, data);
     section_records(&mut out, data);
     section_comps(&mut out, data);
+    section_active_comps(&mut out, data);
     section_rentals(&mut out, data);
     section_market(&mut out, data);
     section_build(&mut out, data);
@@ -1010,6 +1011,12 @@ fn section_comps(out: &mut String, data: &ReportData) {
                             .filter(|sqft| *sqft > 0.0)
                             .map(|sqft| money_float(Some(comp.comp.close_price / sqft)))
                             .unwrap_or_else(|| "not reported".to_string());
+                        let sold_to_list = comp
+                            .comp
+                            .list_price
+                            .filter(|list| *list > 0.0)
+                            .map(|list| format!("{:.2}", comp.comp.close_price / list))
+                            .unwrap_or_else(|| "not reported".to_string());
                         vec![
                             comp.comp.address.clone(),
                             comp.comp
@@ -1034,6 +1041,19 @@ fn section_comps(out: &mut String, data: &ReportData) {
                                 .dom
                                 .map(|dom| dom.to_string())
                                 .unwrap_or_else(|| "not reported".to_string()),
+                            comp.comp
+                                .list_price
+                                .map(|price| format!("${}", money(price as i64)))
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            sold_to_list,
+                            comp.comp
+                                .year_built
+                                .map(|year| year.to_string())
+                                .unwrap_or_else(|| "not reported".to_string()),
+                            comp.comp
+                                .lot_acres
+                                .map(trim_number)
+                                .unwrap_or_else(|| "not reported".to_string()),
                             source.to_string(),
                             date.to_string(),
                         ]
@@ -1050,10 +1070,28 @@ fn section_comps(out: &mut String, data: &ReportData) {
                         "Baths",
                         "Sqft",
                         "DOM",
+                        "List price",
+                        "Sold/list",
+                        "Year",
+                        "Lot",
                         "Source",
                         "Retrieved",
                     ],
                     &rows,
+                );
+            }
+
+            if let (Some(low), Some(high), Some(median)) = (
+                stats.lower_quartile_size_adjusted_price,
+                stats.upper_quartile_size_adjusted_price,
+                stats.median_size_adjusted_price,
+            ) {
+                let _ = writeln!(
+                    out,
+                    "Suggested range (size-only): {} – {}; median {}. Not adjusted for condition, view, water, lot, or time; the agent must review.\n",
+                    money_float(Some(low)),
+                    money_float(Some(high)),
+                    money_float(Some(median))
                 );
             }
 
@@ -1067,6 +1105,125 @@ fn section_comps(out: &mut String, data: &ReportData) {
         None => out.push_str("No comps were read. See the gaps below.\n\n"),
     }
     gaps_for(out, data, "Comps");
+    out.push_str(FULL_CMA);
+}
+
+/// The prompt for everything the public record cannot supply.
+const FULL_CMA: &str = "### Full CMA\n\
+The public record is not a CMA. To complete one, provide:\n\
+- PrimeMLS sold export, last 12–24 months, CSV.\n\
+- PrimeMLS active/pending export.\n\
+- Subject beds, baths, sqft, year, lot; condition and updates; view, water, frontage; any comps to exclude (family, non-arm's-length, unpermitted).\n\
+Export steps: docs/mls-export.md.\n\
+Rerun: report --address \"<address>\" --csv solds.csv --active-csv actives.csv --subject-sqft <sqft> --desktop\n\n";
+
+fn section_active_comps(out: &mut String, data: &ReportData) {
+    let failed = data
+        .gaps
+        .iter()
+        .any(|gap| gap.section == "Active competition");
+    if data.active_comps.is_none() && !failed {
+        return;
+    }
+    let Some(active) = &data.active_comps else {
+        out.push_str("## Active competition\n\n");
+        out.push_str("No active comps were read. See the gaps below.\n\n");
+        gaps_for(out, data, "Active competition");
+        return;
+    };
+    let date = data
+        .active_comps_retrieved_at
+        .as_deref()
+        .unwrap_or(&data.generated_at);
+    out.push_str("## Active competition\n\n");
+    let _ = writeln!(
+        out,
+        "Source: MLS active/pending CSV export. Retrieved {date}."
+    );
+    let _ = writeln!(
+        out,
+        "Read {}. Kept {}. Excluded for status: {}. Excluded for a zero list price: {}. Duplicates dropped: {}.\n",
+        active.counts.read,
+        active.counts.kept,
+        active.counts.excluded_status,
+        active.counts.excluded_zero_price,
+        active.counts.dropped_duplicate
+    );
+
+    let stats = &active.stats;
+    let _ = writeln!(
+        out,
+        "Count {}; median list price {}; median $/sqft {}; median DOM {}.\n",
+        stats.count,
+        money_float(stats.median_list_price),
+        money_float(stats.median_price_per_sqft),
+        number(stats.median_dom)
+    );
+
+    if active.comps.is_empty() {
+        out.push_str("No active or pending listings reached the set.\n\n");
+    } else {
+        let rows: Vec<Vec<String>> = active
+            .comps
+            .iter()
+            .map(|comp| {
+                let price_per_sqft = comp
+                    .list_price
+                    .zip(comp.sqft)
+                    .filter(|(_, sqft)| *sqft > 0.0)
+                    .map(|(list, sqft)| money_float(Some(list / sqft)))
+                    .unwrap_or_else(|| "not reported".to_string());
+                vec![
+                    comp.address.clone(),
+                    comp.listing_date
+                        .clone()
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    comp.list_price
+                        .map(|price| format!("${}", money(price as i64)))
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    price_per_sqft,
+                    comp.beds
+                        .map(trim_number)
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    comp.baths
+                        .map(trim_number)
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    comp.sqft
+                        .map(trim_number)
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    comp.dom
+                        .map(|dom| dom.to_string())
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    comp.property_type
+                        .clone()
+                        .unwrap_or_else(|| "not reported".to_string()),
+                ]
+            })
+            .collect();
+        table(
+            out,
+            &[
+                "Address",
+                "Listing date",
+                "List price",
+                "$/sqft",
+                "Beds",
+                "Baths",
+                "Sqft",
+                "DOM",
+                "Type",
+            ],
+            &rows,
+        );
+    }
+
+    for gap in &active.gaps {
+        let _ = writeln!(out, "- {}", gap.message);
+    }
+    if !active.gaps.is_empty() {
+        out.push('\n');
+    }
+    gaps_for(out, data, "Active competition");
 }
 
 fn section_rentals(out: &mut String, data: &ReportData) {

@@ -8,6 +8,7 @@
 //! Only the agent's CSV exists in v0.1. [`CompsSource`] hides the source so an
 //! MLS API adapter can land later without changing the filter or the stats.
 
+pub mod active;
 pub mod adjust;
 pub mod csv_source;
 pub mod stats;
@@ -21,7 +22,10 @@ use crate::error::{Error, Result};
 use crate::sources::vcgi::normalize_address;
 use crate::types::Comp;
 
-pub use csv_source::{Column, CsvSource, is_sold, parse_date, parse_price, parse_reader};
+pub use active::{ActiveCounts, ActiveReport, ActiveStats};
+pub use csv_source::{
+    Column, CsvSource, is_active_status, is_sold, parse_date, parse_price, parse_reader,
+};
 pub use stats::{median, quantile};
 
 /// Rows plus the optional columns the header did not carry.
@@ -76,6 +80,10 @@ pub struct CompsStats {
     pub median_list_to_sale_ratio: Option<f64>,
     /// Set only when `--subject-sqft` is given.
     pub median_size_adjusted_price: Option<f64>,
+    /// Lower quartile of the size-adjusted prices; adjusted runs only.
+    pub lower_quartile_size_adjusted_price: Option<f64>,
+    /// Upper quartile of the size-adjusted prices; adjusted runs only.
+    pub upper_quartile_size_adjusted_price: Option<f64>,
     /// The exact label for the adjustment, or `None` when it was not applied.
     pub size_adjustment_label: Option<String>,
 }

@@ -3,13 +3,15 @@
 use std::path::PathBuf;
 
 use listing_intel_core::{
-    CompsOptions, CompsReport, CompsStats, CsvSource, Error, Result, analyze,
+    ActiveReport, CompsOptions, CompsReport, CompsStats, CsvSource, Error, Result, analyze,
+    load_active,
 };
 
 /// Everything the `comps` subcommand accepts.
 #[derive(Debug, Clone)]
 pub struct CompsArgs {
     pub csv: PathBuf,
+    pub active_csv: Option<PathBuf>,
     pub subject_address: Option<String>,
     pub subject_sqft: Option<f64>,
     pub months: Option<u32>,
@@ -26,18 +28,25 @@ pub fn run(args: CompsArgs) -> Result<()> {
         as_of: args.as_of,
     };
     let report = analyze(&source, &options)?;
+    let active = args.active_csv.as_deref().map(load_active).transpose()?;
 
     if args.json {
-        let json = serde_json::to_string_pretty(&report)
-            .map_err(|error| Error::BadInput(error.to_string()))?;
+        let json = match &active {
+            Some(active) => serde_json::to_string_pretty(&serde_json::json!({
+                "sold": &report,
+                "active": active,
+            })),
+            None => serde_json::to_string_pretty(&report),
+        }
+        .map_err(|error| Error::BadInput(error.to_string()))?;
         println!("{json}");
     } else {
-        print_human(&report);
+        print_human(&report, active.as_ref());
     }
     Ok(())
 }
 
-fn print_human(report: &CompsReport) {
+fn print_human(report: &CompsReport, active: Option<&ActiveReport>) {
     let counts = &report.counts;
     println!("Read: {}", counts.read);
     println!("Kept: {}", counts.kept);
@@ -62,8 +71,15 @@ fn print_human(report: &CompsReport) {
 
     println!();
     print_stats(&report.stats);
+    if let Some(range) = suggested_range(&report.stats) {
+        println!("  {range}");
+    }
 
     println!();
+    if let Some(active) = active {
+        print_active(active);
+        println!();
+    }
     print_comps(report);
 
     println!();
@@ -83,6 +99,50 @@ fn print_human(report: &CompsReport) {
             start, report.window.end, months
         ),
         _ => println!("Date window: all dates through {}", report.window.end),
+    }
+}
+
+fn suggested_range(stats: &CompsStats) -> Option<String> {
+    match (
+        stats.lower_quartile_size_adjusted_price,
+        stats.upper_quartile_size_adjusted_price,
+        stats.median_size_adjusted_price,
+    ) {
+        (Some(low), Some(high), Some(median)) => Some(format!(
+            "Suggested range (size-only): {} – {}; median {}. Not adjusted for condition, view, water, lot, or time; the agent must review.",
+            money(low),
+            money(high),
+            money(median)
+        )),
+        _ => None,
+    }
+}
+
+fn print_active(active: &ActiveReport) {
+    let stats = &active.stats;
+    println!("Active competition");
+    println!("  Count: {}", stats.count);
+    println!(
+        "  Median list price: {}",
+        money_option(stats.median_list_price)
+    );
+    println!(
+        "  Median $/sqft: {}",
+        dollars_option(stats.median_price_per_sqft)
+    );
+    println!("  Median DOM: {}", number_option(stats.median_dom));
+    println!("  Median beds: {}", number_option(stats.median_beds));
+    println!("  Median baths: {}", number_option(stats.median_baths));
+    println!(
+        "  Read: {}  Kept: {}  Excluded (status): {}  Excluded (zero price): {}  Dropped (duplicate): {}",
+        active.counts.read,
+        active.counts.kept,
+        active.counts.excluded_status,
+        active.counts.excluded_zero_price,
+        active.counts.dropped_duplicate
+    );
+    for gap in &active.gaps {
+        println!("  Gap: {}", gap.message);
     }
 }
 

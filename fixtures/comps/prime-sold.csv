@@ -1,0 +1,5 @@
+MLS #,Street Address,Property Type,List Price,Sold Price,Sold Date,Days on Market,Bdrms,Bath,Living Sq Ft,Year Built,Lot Size Acres,Listing Status
+P001,100 Test Road,Single Family,$300000,$295000,2026-01-10,30,3,2,1500,1995,1.10,Sold
+P002,200 Test Road,Single Family,$420000,$425000,2026-02-15,25,4,2.5,2000,2005,0.75,Closed
+P003,300 Test Road,Condo,$250000,$240000,2026-03-01,45,2,1,1000,1980,0.00,Sold
+P004,400 Test Road,Single Family,$500000,$510000,2026-04-20,20,4,3,2200,2015,2.00,Sold

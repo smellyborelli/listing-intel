@@ -36,6 +36,9 @@ mod tests {
             sqft,
             year_built: None,
             lot_acres: None,
+            listing_date: None,
+            property_type: None,
+            mls_id: None,
             source: "csv".to_string(),
         }
     }
