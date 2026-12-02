@@ -2,7 +2,7 @@
 name: listing-intel
 description: Use when given a Vermont property address or asked for a listing pack.
 metadata:
-  version: 0.5.5
+  version: 0.5.7
 ---
 
 # listing-intel
