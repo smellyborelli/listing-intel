@@ -20,15 +20,15 @@ A missing required column exits 2 and names every missing column.
 
 | Canonical | Accepted aliases | Stat it feeds |
 |---|---|---|
-| `list_price` | `asking_price` | median list-to-sale ratio |
+| `list_price` | `asking_price`, `list price` | median list-to-sale ratio |
 | `dom` | `days_on_market`, `days on market` | median days on market |
-| `beds` | `bedrooms`, `bd` | comp table only |
-| `baths` | `bathrooms`, `ba` | comp table only |
-| `sqft` | `living_area`, `living area`, `square_feet` | median $/sqft, quartiles, size adjustment |
+| `beds` | `bedrooms`, `bd`, `bdrms`, `br` | comp table only |
+| `baths` | `bathrooms`, `ba`, `bath`, `baths` | comp table only |
+| `sqft` | `living_area`, `living area`, `square_feet`, `sq ft`, `sq. ft.`, `living sq ft` | median $/sqft, quartiles, size adjustment |
 | `year_built` | `year built`, `yr_built` | comp table only |
-| `lot_acres` | `acres`, `lot_size`, `lot size` | comp table only |
-| `property_type` | `type`, `prop_type` | recognized, not surfaced in v0.1 |
-| `mls_id` | `listing_id`, `mls_number` | recognized, not surfaced in v0.1 |
+| `lot_acres` | `acres`, `lot_size`, `lot size`, `lot acres`, `lot size acres` | comp table only |
+| `property_type` | `type`, `prop_type`, `prop type`, `property class` | comp table |
+| `mls_id` | `listing_id`, `mls_number`, `mls #`, `mls#` | carried in the comp JSON |
 
 A missing optional column is reported once as a gap. A stat that depends on it
 is omitted, never filled with a zero.
@@ -66,6 +66,68 @@ size_adjusted_price = close_price * N / comp_sqft
 
 This is a `size-only naive adjustment`. It does not adjust for condition,
 garage, view, lot, or time. A comp without living area is reported unadjusted.
+
+The report also shows the lower and upper quartile of the size-adjusted prices
+as a `Suggested range (size-only)`. It is a starting point for the agent's
+review, not a valuation.
+
+## Full CMA
+
+The sold export is one half. A full CMA also needs the active/pending export,
+the subject's beds, baths, sqft, year, lot, condition, updates, view, water, and
+the comps to exclude. `docs/mls-export.md` has the PrimeMLS steps and the
+`--active-csv` command.
+
+# Active comps CSV columns
+
+`listing-intel comps --active-csv FILE` and
+`listing-intel report --active-csv FILE` read the active/pending export the
+agent creates from PrimeMLS. The tool never logs in. Names are matched
+case-insensitively; spaces and underscores are ignored.
+
+## Required
+
+| Canonical | Accepted aliases |
+|---|---|
+| `address` | `property_address`, `street_address` |
+| `status` | `listing_status`, `sale_status` |
+| `list_price` | `asking_price`, `price` |
+
+A missing required column exits 2 and names every missing column.
+
+## Optional
+
+| Canonical | Accepted aliases | Stat it feeds |
+|---|---|---|
+| `listing_date` | `list_date`, `listed_date` | table only |
+| `dom` | `days_on_market`, `days on market` | median days on market |
+| `beds` | `bedrooms`, `bd`, `bdrms`, `br` | table only |
+| `baths` | `bathrooms`, `ba`, `bath`, `baths` | table only |
+| `sqft` | `living_area`, `square_feet`, `sq ft`, `sq. ft.`, `living sq ft` | median $/sqft |
+| `year_built` | `year built`, `yr_built` | table only |
+| `lot_acres` | `acres`, `lot_size`, `lot acres` | table only |
+| `property_type` | `type`, `prop_type`, `prop type`, `property class` | table only |
+| `mls_id` | `listing_id`, `mls_number`, `mls #`, `mls#` | table only |
+
+## Values
+
+- Prices: `$`, commas, and whitespace are stripped before parsing.
+- Dates: `YYYY-MM-DD`, `MM/DD/YYYY`, and `MM/DD/YY` normalize to `YYYY-MM-DD`.
+- Status: trimmed and lowercased. A row is kept when it contains `active`,
+  `pending`, `coming soon`, `backup`, or `under contract`. Sold, closed,
+  expired, and withdrawn are excluded.
+
+## Filters
+
+1. Keep active/pending rows.
+2. Drop list price at or below 0.
+3. Deduplicate on normalized address, list price, and listing date.
+
+## Stats
+
+The active report carries the count, median list price, min/max list price,
+median $/sqft, median DOM, and gaps for every missing optional column. It is
+rendered as `## Active competition` after the sold comps.
 
 # Rental comps CSV columns
 

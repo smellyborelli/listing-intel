@@ -2,7 +2,7 @@
 name: listing-intel
 description: Use when given a Vermont property address or asked for a listing pack.
 metadata:
-  version: 0.5.1
+  version: 0.5.2
 ---
 
 # listing-intel
@@ -22,6 +22,8 @@ records.
 - The MLS/listing page is allowed for price, status, MLS id, beds, baths, sqft,
   year, and lot. Label it `listing`. It is not a source for owner, assessment,
   tax, deed, permits, or flood.
+- The MLS export is licensed. Keep the CSV and the comps inside the agent's
+  licensed workspace. Never commit or publish them.
 - A web search may find the listing page and the official town site. Copy a
   value from the page, never from a search snippet.
 - Browser pages are the expensive part. Use the browser only when the page
@@ -43,6 +45,9 @@ The skill lands in `~/.agents/skills/listing-intel` with both binaries in
 `bin/`. Restart Antigravity. Run the commands below from that folder; if your
 shell is elsewhere, use the absolute path.
 
+The first run asks for two PrimeMLS CSVs: the sold export and the active
+export. Steps are in `## CMA`; the files stay local.
+
 ## One address
 
 ```sh
@@ -52,8 +57,11 @@ bin/listing-intel cards --address "<address>"
 ```
 
 The report's last line is `Pack: <path>`. Open that folder. Read the Deal
-sheet, Subject, Records, and Town documents sections of `report.md`; do not
-read the full text files, the OCR text, or the PDFs.
+sheet, Subject, Comps, Active competition, Records, and Town documents sections
+of `report.md`; do not read the full text files, the OCR text, or the PDFs.
+
+The first report is the public record. If no MLS export was passed, end it with
+the Full CMA block and ask for the two CSVs.
 
 ## Records
 
@@ -101,6 +109,30 @@ site for the lister's property card and the clerk's land records, and save
 those with a direct download. If a site needs a login or payment, ask the
 person for the file and name the blocker in the pack.
 
+## CMA
+
+The public record is not a CMA. The sold comps, active competition, and
+size-only range come from two licensed PrimeMLS exports:
+
+- Sold/closed, last 12–24 months, CSV.
+- Active, pending, or coming soon, CSV.
+
+In PrimeMLS, search the town, set the status, and use the export/save control
+on the results grid; choose CSV. The default headers are fine: the tool matches
+`Sold Price`, `sold_price`, and `SOLDPRICE` the same. Keep both files local;
+they are licensed.
+
+```sh
+bin/listing-intel report --address "<address>" \
+  --csv solds.csv --active-csv actives.csv \
+  --subject-sqft <sqft> --desktop
+```
+
+The tool produces the sold table, metrics, active table, and size-only range.
+It does not adjust for condition, view, water, lot, or time; the agent reviews
+those. A CMA is the agent's report, not the tool's. Full steps:
+`docs/mls-export.md`.
+
 ## Chat
 
 Open with the pack path, then the snapshot. Short labelled lines; not the
@@ -114,6 +146,7 @@ deal-sheet table.
 **Parcel:** SPAN <span> · <owner> · last sale <date> <price> [VCGI]
 **Assessment & tax:** <assessed> · <annual tax> [town]
 **Flood:** <zone> · SFHA <yes/no> [FEMA]
+**Comps:** <N> sold · median <$> · <$/sqft> · range <$low>–<$high>; <N> active · median list <$> [MLS]
 **Public records:** <N> present — <permits, plans, deed, town files>; <M> missing
 **Gaps:** <the three facts that would most improve the pack>
 ```
@@ -121,6 +154,25 @@ deal-sheet table.
 Quote the record file when a town value comes from a saved document. Quote the
 listing when a spec comes from the listing page. If the listing page is not
 available, say so; do not invent price, beds, baths, or square footage.
+
+When the pack has no sold CSV or no active CSV, end the first output with:
+
+```
+## Full CMA
+
+The public record is not a CMA. If you want a full CMA, here is what I need:
+
+- PrimeMLS sold export, last 12–24 months, CSV.
+- PrimeMLS active/pending export, CSV.
+- Subject: beds, baths, sqft, year, lot; condition and updates;
+  view, water, frontage; any comps to exclude.
+- PrimeMLS → Search → Sold/Active → Export CSV. Keep the files local.
+
+Then rerun:
+
+bin/listing-intel report --address "<address>" --csv solds.csv \
+  --active-csv actives.csv --subject-sqft <sqft> --desktop
+```
 
 ## Output
 
@@ -137,5 +189,6 @@ every one and every missing one.
 
 ## Limits
 
-Not an appraisal. Public-record research for planning. MLS data is licensed;
+Not an appraisal. Public-record research for planning. The comps and range are
+a draft; the agent's review and adjustments make the CMA. MLS data is licensed;
 keep it local. Free public data has gaps; name them.

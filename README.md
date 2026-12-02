@@ -1,6 +1,6 @@
 # listing-intel
 
-listing-intel builds a property research pack for a Vermont listing or buyer. Give it an address. It collects the public record: parcel, owner, acreage, recorded transfers, market history, the FEMA flood zone, a build cost stack, and the facts that are not on the internet. It adds comps from your own MLS CSV export. It writes Markdown, HTML, JSON, and a source table. Every figure carries a source and a retrieval date. The public layers are Vermont. The comps and build stack work in any state.
+listing-intel builds a property research pack for a Vermont listing or buyer. Give it an address. It collects the public record: parcel, owner, acreage, recorded transfers, market history, the FEMA flood zone, a build cost stack, and the facts that are not on the internet. It adds sold comps and active competition from your PrimeMLS CSV exports, with a size-only range. It writes Markdown, HTML, JSON, and a source table. Every figure carries a source and a retrieval date. The public layers are Vermont. The comps and build stack work in any state.
 
 ## For the friend
 
@@ -13,6 +13,8 @@ listing-intel builds a property research pack for a Vermont listing or buyer. Gi
 
 3. Restart Antigravity.
 4. In a new chat, paste the setup prompt below.
+5. The first run asks for two PrimeMLS CSVs: sold and active/pending. The
+   export steps are in the skill's CMA section; the files stay local.
 
 The installer puts the skill in `~/.agents/skills/listing-intel` with the CLI
 and the OCR helper in its `bin/`. Antigravity loads it by name. Then one address
@@ -28,7 +30,13 @@ its workflow. Present the chat snapshot, not the deal-sheet table. Show the
 pack path and open it. Do not stop at the report: run the Records loop for the
 assessor card, the town files, the WWDocs permits and plans, and the deed
 index, then rerun with --records-dir.
+
+After the first report, ask me for the PrimeMLS sold and active CSV exports and
+give me the export steps. Rerun with --csv, --active-csv, and --subject-sqft.
 ```
+
+The full MLS steps and column aliases: `docs/mls-export.md` and
+`docs/csv-columns.md`.
 
 ## Manual install
 
@@ -57,7 +65,7 @@ xattr -d com.apple.quarantine bin/listing-intel bin/listing-intel-ocr
 |---|---|
 | `listing-intel parcel --address ADDR` | Resolve the parcel, owner, acreage, values, and transfers |
 | `listing-intel ptt --span SPAN --year YYYY` | Read one year of the state Property Transfer Tax archive |
-| `listing-intel comps --csv FILE` | Filter and summarize the MLS CSV export |
+| `listing-intel comps --csv FILE --active-csv FILE` | Filter and summarize the sold and active MLS exports |
 | `listing-intel rentals --csv FILE` | Summarize the rental CSV export |
 | `listing-intel market --zip <zip>` | Read ZHVI, inventory, median sale, HPI, and mortgage history |
 | `listing-intel build --sqft N --tier custom` | Show the cost stack and all-in planning ranges |
@@ -65,7 +73,7 @@ xattr -d com.apple.quarantine bin/listing-intel bin/listing-intel-ocr
 | `listing-intel town --address ADDR` | Read the town grand list assessment and current tax rates |
 | `listing-intel cards --address ADDR` | Print the VGSI, WWDocs, and RECORDhub query cards |
 | `listing-intel report --address ADDR --desktop` | Write the pack to `~/Desktop/listing-intel-<slug>/` |
-| `listing-intel report --address ADDR --csv FILE --out DIR` | Assemble `report.md`, `report.html`, `data.json`, and `sources.csv` |
+| `listing-intel report --address ADDR --csv FILE --active-csv FILE --out DIR` | Assemble `report.md`, `report.html`, `data.json`, and `sources.csv` |
 | `listing-intel report --assessor-paste FILE` | Attach a saved VGSI assessor parcel page to the pack |
 | `listing-intel report --permits-paste FILE` | Attach a saved VTDEC WWDocs results or project page |
 | `listing-intel report --deed-paste FILE` | Attach RECORDhub deed index rows copied into a TSV or CSV |
@@ -77,7 +85,7 @@ xattr -d com.apple.quarantine bin/listing-intel bin/listing-intel-ocr
 | `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed/deed-index.pdf` |
 | `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
 
-The report also takes `--rentals-csv`, `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out` or `--desktop`, it writes to `reports/<address-slug>/`.
+The report also takes `--active-csv`, `--rentals-csv`, `--town`, `--zip`, `--subject-sqft`, `--sqft`, `--tier`, and `--ptt-year`. Without `--out` or `--desktop`, it writes to `reports/<address-slug>/`.
 
 The PDF flags and `--records-dir` copy files a person already saved. The tool never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`. Every pack writes `records/manifest.csv`; an unsupplied canonical record is a `missing` row with a save instruction. The Markdown and HTML open with an eleven-row deal sheet and carry a Records section with the category table, the missing list, and the applicable parcel, permit, deed, and survey links. The eleventh deal-sheet row gives the rental count, the median rent, and the median rent per square foot from the rental CSV. It reads `not in the pack` when no rental CSV was passed.
 
@@ -156,7 +164,7 @@ Every source is free and public. The tool uses no paid data key and no paid mode
 ## Limits
 
 - This is not an appraisal. It is public-record research for planning.
-- The MLS CSV is licensed data. Keep it in the licensed workspace and do not redistribute it.
+- The MLS exports (sold and active) are licensed data. Keep them in the licensed workspace and do not redistribute them.
 - Free public data has gaps. The tool names a missing value as a gap. It never fills the gap with a zero.
 - Build figures are planning ranges. They are not bids, quotes, or guarantees.
 - The pack reports property facts only. It carries no protected-class data and no demographic profile of neighbors.
@@ -172,4 +180,5 @@ crates/listing-intel-cli/       binary: the listing-intel command
 scripts/install.sh              download the latest release
 fixtures/                       offline test data
 docs/csv-columns.md             MLS and rental CSV column contract
+docs/mls-export.md              PrimeMLS sold/active export and license steps
 ```
