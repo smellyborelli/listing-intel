@@ -75,6 +75,17 @@ impl ParcelLinks {
         } else {
             (None, None)
         };
+        // The adapter registry carries the portal for a town the live adapter
+        // serves; the semistatic registry carries it for every other town.
+        let permit_portal_url = config
+            .as_ref()
+            .and_then(|config| config.permit_portal_url.clone())
+            .or_else(|| {
+                sources
+                    .as_ref()
+                    .map(|sources| sources.permit_portal_url.trim().to_string())
+                    .filter(|url| !url.is_empty())
+            });
 
         Self {
             span: formatted.clone(),
@@ -84,9 +95,7 @@ impl ParcelLinks {
             wwdocs_url: WWDOCS_SEARCH_URL.to_string(),
             wwdocs_search: formatted,
             deed_url: killington.then(|| DEED_SEARCH_URL.to_string()),
-            permit_portal_url: config
-                .as_ref()
-                .and_then(|config| config.permit_portal_url.clone()),
+            permit_portal_url,
             listers_url: config.as_ref().map(|config| config.listers_url.clone()),
             town_office_url: config.map(|config| config.tax_url),
             assessor_url,
@@ -186,10 +195,13 @@ mod tests {
             Some("https://www.burlingtonvt.gov/429/Property-Tax-Calculator")
         );
         assert_eq!(links.tax_label.as_deref(), Some("City tax page"));
+        assert_eq!(
+            links.permit_portal_url.as_deref(),
+            Some("https://burlingtonvt.portal.opengov.com/")
+        );
         assert!(links.vgsi_url.is_none());
         assert!(links.vgsi_form.is_none());
         assert!(links.deed_url.is_none());
-        assert!(links.permit_portal_url.is_none());
     }
 
     #[test]

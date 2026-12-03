@@ -48,6 +48,14 @@ pub struct ReportArgs {
     pub book: Option<String>,
     pub page: Option<String>,
     pub tax: Option<f64>,
+    /// The town record page the tax, last sale, and current deed came from.
+    pub town_record_url: Option<String>,
+    /// The name shown as that page's source, for example `City assessor record`.
+    pub town_record_label: String,
+    /// The current deed, when it differs from the last-sale deed.
+    pub deed_date: Option<String>,
+    pub deed_book: Option<String>,
+    pub deed_page: Option<String>,
     /// The cost-stack tier, only when the caller asked for a new-build stack.
     pub tier: Option<String>,
     pub ptt_year: Option<u16>,
@@ -176,7 +184,10 @@ pub fn run(args: ReportArgs) -> Result<()> {
                     Ok(Some(record)) => town = Some(record),
                     Ok(None) => gaps.push(ReportGap {
                         section: "Town assessment and tax".to_string(),
-                        message: not_configured_gap(&parcel.town),
+                        message: not_configured_gap(
+                            &parcel.town,
+                            args.tax.is_some() || town_record_supplied(&args.town_record_url),
+                        ),
                     }),
                     Err(error) => gaps.push(ReportGap {
                         section: "Town assessment and tax".to_string(),
@@ -633,6 +644,11 @@ pub fn run(args: ReportArgs) -> Result<()> {
         requested_book: args.book.clone(),
         requested_page: args.page.clone(),
         requested_tax: args.tax,
+        town_record_url: args.town_record_url.clone(),
+        town_record_label: args.town_record_label.clone(),
+        requested_deed_date: args.deed_date.clone(),
+        requested_deed_book: args.deed_book.clone(),
+        requested_deed_page: args.deed_page.clone(),
         // The extracted text lives in the pack. `prepare_records` copied the
         // files and wrote `<out>/records/<category>/text/`; the source folder
         // the user passed has only the PDFs.
@@ -841,6 +857,13 @@ fn paste_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "paste".to_string())
+}
+
+/// True when the caller named a town record page; an empty flag counts as none.
+fn town_record_supplied(url: &Option<String>) -> bool {
+    url.as_deref()
+        .map(str::trim)
+        .is_some_and(|url| !url.is_empty())
 }
 
 fn has_same_sale(transfers: &[Transfer], candidate: &Transfer) -> bool {
@@ -1125,6 +1148,11 @@ set the homestead tax rates at $1.7000 and the non-resident tax rate at $1.9000
             book: None,
             page: None,
             tax: None,
+            town_record_url: None,
+            town_record_label: "town record".to_string(),
+            deed_date: None,
+            deed_book: None,
+            deed_page: None,
             tier: None,
             ptt_year: None,
             assessor_paste: None,

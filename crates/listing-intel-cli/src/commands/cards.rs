@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 use listing_intel_core::{
     Error, HttpTransport, Parcel, Result, Transfer, VcgiClient, format_span, town_config,
+    town_sources,
 };
 use serde::Serialize;
 
@@ -79,11 +80,21 @@ pub fn run(args: CardsArgs) -> Result<()> {
     Ok(())
 }
 
+fn permit_portal(town: &str) -> Option<String> {
+    town_config(town)
+        .and_then(|config| config.permit_portal_url)
+        .or_else(|| {
+            town_sources(town)
+                .map(|sources| sources.permit_portal_url.trim().to_string())
+                .filter(|url| !url.is_empty())
+        })
+}
+
 fn build_cards(parcel: &Parcel, transfers: &[Transfer]) -> ParcelCards {
     let span = format_span(&parcel.span);
     let killington = parcel.town.eq_ignore_ascii_case("KILLINGTON");
     let deed_book_page = latest_deed(transfers);
-    let permit_portal_url = town_config(&parcel.town).and_then(|config| config.permit_portal_url);
+    let permit_portal_url = permit_portal(&parcel.town);
     let mut notes = Vec::new();
 
     let (vgsi_url, vgsi_search, deed_url, zoning_email, zoning_phone) = if killington {
@@ -126,7 +137,7 @@ fn build_cards(parcel: &Parcel, transfers: &[Transfer]) -> ParcelCards {
 /// point on the official site.
 fn town_only_cards(address: &str, town: Option<&str>) -> ParcelCards {
     let town = unresolved_town(address, town);
-    let permit_portal_url = town_config(&town).and_then(|config| config.permit_portal_url);
+    let permit_portal_url = permit_portal(&town);
     let mut notes = Vec::new();
     push_town_actions(&mut notes, &town);
     if permit_portal_url.is_none() {
@@ -358,6 +369,7 @@ mod tests {
     fn parcel(town: &str) -> Parcel {
         Parcel {
             span: "999-999-10001".to_string(),
+            parcid: Some("024-3-142-000".to_string()),
             town: town.to_string(),
             address: "1 TEST ROAD".to_string(),
             owner: Some("SAMPLE OWNER ONE".to_string()),
@@ -507,7 +519,7 @@ mod tests {
 
     #[test]
     fn a_town_without_a_portal_says_it_is_not_configured() {
-        let cards = build_cards(&parcel("BURLINGTON"), &[]);
+        let cards = build_cards(&parcel("EXAMPLE"), &[]);
         let text = human_report(&cards);
 
         assert!(cards.permit_portal_url.is_none());

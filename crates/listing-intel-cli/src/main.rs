@@ -208,6 +208,21 @@ enum Command {
         /// Annual tax in dollars.
         #[arg(long)]
         tax: Option<f64>,
+        /// The town record page the tax, last sale, and current deed came from.
+        #[arg(long)]
+        town_record_url: Option<String>,
+        /// The source name shown for that page. Defaults to "town record".
+        #[arg(long, default_value = "town record")]
+        town_record_label: String,
+        /// Current deed date, for example 2012-07-02.
+        #[arg(long)]
+        deed_date: Option<String>,
+        /// Current deed book.
+        #[arg(long)]
+        deed_book: Option<String>,
+        /// Current deed page.
+        #[arg(long)]
+        deed_page: Option<String>,
         /// builder_grade, production, custom, timber, or modular. Adds the
         /// new-construction stack; needs --sqft.
         #[arg(long)]
@@ -372,6 +387,11 @@ fn run(cli: Cli) -> Result<()> {
             book,
             page,
             tax,
+            town_record_url,
+            town_record_label,
+            deed_date,
+            deed_book,
+            deed_page,
             tier,
             ptt_year,
             assessor_paste,
@@ -411,6 +431,11 @@ fn run(cli: Cli) -> Result<()> {
             book,
             page,
             tax,
+            town_record_url,
+            town_record_label,
+            deed_date,
+            deed_book,
+            deed_page,
             tier,
             ptt_year,
             assessor_paste,
@@ -665,6 +690,66 @@ mod tests {
                 assert_eq!(year, Some(1969));
                 assert_eq!(beds, Some(3.0));
                 assert_eq!(baths, Some(2.0));
+            }
+            other => panic!("expected report, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn report_parses_the_town_record_flags() {
+        let cli = Cli::try_parse_from([
+            "listing-intel",
+            "report",
+            "--address",
+            "1 Test Road",
+            "--town-record-url",
+            "https://example.test/record",
+            "--town-record-label",
+            "city record",
+            "--deed-date",
+            "2012-07-02",
+            "--deed-book",
+            "1180",
+            "--deed-page",
+            "272",
+        ])
+        .expect("town record flags parse");
+
+        match cli.command {
+            Command::Report {
+                town_record_url,
+                town_record_label,
+                deed_date,
+                deed_book,
+                deed_page,
+                ..
+            } => {
+                assert_eq!(
+                    town_record_url.as_deref(),
+                    Some("https://example.test/record")
+                );
+                assert_eq!(town_record_label, "city record");
+                assert_eq!(deed_date.as_deref(), Some("2012-07-02"));
+                assert_eq!(deed_book.as_deref(), Some("1180"));
+                assert_eq!(deed_page.as_deref(), Some("272"));
+            }
+            other => panic!("expected report, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_town_record_label_defaults_to_the_plain_name() {
+        let cli = Cli::try_parse_from(["listing-intel", "report", "--address", "1 Test Road"])
+            .expect("report parses");
+
+        match cli.command {
+            Command::Report {
+                town_record_label,
+                town_record_url,
+                ..
+            } => {
+                assert_eq!(town_record_label, "town record");
+                assert!(town_record_url.is_none());
             }
             other => panic!("expected report, got {other:?}"),
         }

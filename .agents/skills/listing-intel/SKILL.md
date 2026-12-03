@@ -56,7 +56,9 @@ bin/listing-intel report --address "<address>" --desktop \
   [--sqft <living area>] [--list-price <price>] [--year <year>] \
   [--beds <n>] [--baths <n>] [--acres <acres>] \
   [--tax <annual tax>] [--last-sale-date <date>] [--last-sale-price <price>] \
-  [--book <book>] [--page <page>]
+  [--book <book>] [--page <page>] \
+  [--town-record-url <url>] [--town-record-label <name>] \
+  [--deed-date <date>] [--deed-book <book>] [--deed-page <page>]
 bin/listing-intel cards --address "<address>"
 ```
 
@@ -65,8 +67,12 @@ Pass the listing values the listing page gives (`--sqft`, `--list-price`,
 only the known rows.
 
 When the report names a public town record, read it. Copy its annual tax, last
-sale, and deed book/page, then rerun with `--tax`, `--last-sale-date`,
-`--last-sale-price`, `--book`, and `--page`. Cite the record in the chat.
+sale, and current deed, then rerun with `--tax`, `--last-sale-date`,
+`--last-sale-price`, `--book`, `--page`, `--town-record-url`, and
+`--deed-date`, `--deed-book`, `--deed-page`. Name the page with
+`--town-record-label` when its own name is clearer than "town record". The deal
+sheet and `sources.csv` then carry the facts and the page they came from; do
+not leave them only in the chat.
 
 The report's last line is `Pack: <path>`. Open that folder. Read the sections
 that exist in `report.md`; empty sections are omitted. Do not read the full
@@ -178,7 +184,8 @@ available, say so; do not invent price, beds, baths, or square footage.
 Before the chat answer, check the pack:
 
 - Every figure in the chat traces to the pack or the listing page.
-- The deal sheet agrees with the assessor card and grand-list text.
+- The deal sheet agrees with the assessor card and grand-list text, and every
+  town-record fact it carries has its `sources.csv` row.
 - The Market header county matches the town's county. Never infer the county
   from the ZIP.
 - A source that was not queried is not a negative. Do not write "no recorded

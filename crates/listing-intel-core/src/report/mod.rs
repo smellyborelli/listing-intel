@@ -157,6 +157,22 @@ pub struct ReportData {
     pub requested_page: Option<String>,
     #[serde(default)]
     pub requested_tax: Option<f64>,
+    /// The town record page the caller read the tax, last sale, and current
+    /// deed from. The deal sheet and `sources.csv` attribute those facts to it.
+    #[serde(default)]
+    pub town_record_url: Option<String>,
+    /// The name shown as the source for the town-record facts.
+    #[serde(default = "default_town_record_label")]
+    pub town_record_label: String,
+    /// The current deed, when the caller read it from the town record. It is
+    /// separate from the last-sale deed above: a deed can record a transfer
+    /// the transfer layer never indexed.
+    #[serde(default)]
+    pub requested_deed_date: Option<String>,
+    #[serde(default)]
+    pub requested_deed_book: Option<String>,
+    #[serde(default)]
+    pub requested_deed_page: Option<String>,
     /// Facts read from the saved records when VCGI and the assessor card are
     /// empty.
     #[serde(default)]
@@ -297,6 +313,12 @@ impl ReportData {
                 town.rates.source_url.clone(),
                 tax_date,
             ));
+        }
+
+        // One row carries the three facts the caller read from the town
+        // record. It is present only when a page was named.
+        if let Some(row) = self.town_record_source_row() {
+            rows.push(row);
         }
 
         if let Some(card) = &self.assessor {
@@ -707,6 +729,77 @@ impl ReportData {
         String::from_utf8(bytes).map_err(|error| Error::BadInput(error.to_string()))
     }
 
+    /// The `sources.csv` row for a town record the caller supplied.
+    ///
+    /// One row covers the three facts the deal sheet takes from that page: the
+    /// annual tax, the last sale, and the current deed. It exists only when a
+    /// URL was given and at least one of those facts is known.
+    pub fn town_record_source_row(&self) -> Option<SourceRow> {
+        let url = town_record_page(self)?;
+        let facts = self.records_facts.as_ref();
+        let mut parts = Vec::new();
+        if let Some(tax) = self
+            .requested_tax
+            .or_else(|| facts.and_then(|facts| facts.tax))
+        {
+            parts.push(format!("Tax {}", money_float(Some(tax))));
+        }
+        let sale_date = self
+            .requested_last_sale_date
+            .as_deref()
+            .or_else(|| facts.and_then(|facts| facts.last_sale_date.as_deref()))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let sale_price = self
+            .requested_last_sale_price
+            .or_else(|| facts.and_then(|facts| facts.last_sale_price));
+        match (sale_date, sale_price) {
+            (Some(date), Some(price)) => {
+                parts.push(format!("last sale {date} ${}", money(price)));
+            }
+            (Some(date), None) => parts.push(format!("last sale {date}")),
+            (None, Some(price)) => parts.push(format!("last sale ${}", money(price))),
+            (None, None) => {}
+        }
+        let date = self
+            .requested_deed_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let book = self
+            .requested_deed_book
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let page = self
+            .requested_deed_page
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let deed = match (date, book, page) {
+            (Some(date), Some(book), Some(page)) => Some(format!("{date} {book}/{page}")),
+            (Some(date), Some(book), None) => Some(format!("{date} {book}")),
+            (Some(date), None, Some(page)) => Some(format!("{date} page {page}")),
+            (Some(date), None, None) => Some(date.to_string()),
+            (None, Some(book), Some(page)) => Some(format!("{book}/{page}")),
+            (None, Some(book), None) => Some(book.to_string()),
+            (None, None, Some(page)) => Some(format!("page {page}")),
+            (None, None, None) => None,
+        };
+        if let Some(deed) = deed {
+            parts.push(format!("current deed {deed}"));
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(SourceRow::new(
+            town_record_source(self, "town record"),
+            parts.join("; "),
+            url,
+            self.generated_at.clone(),
+        ))
+    }
+
     /// Render `data.json`, including derived source rows.
     pub fn to_json_pretty(&self) -> std::result::Result<String, serde_json::Error> {
         #[derive(Serialize)]
@@ -904,6 +997,38 @@ pub(crate) fn empty_sales_note(data: &ReportData) -> &'static str {
     }
 }
 
+/// The line a Sale history section prints for a last sale the caller read from
+/// the town record. It sits above the VCGI sentence, so an empty transfer layer
+/// no longer contradicts the deal sheet.
+pub(crate) fn town_record_sale_line(data: &ReportData) -> Option<String> {
+    let date = data
+        .requested_last_sale_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let mut parts = vec![date.to_string()];
+    if let Some(price) = data.requested_last_sale_price {
+        parts.push(format!("${}", money(price)));
+    }
+    let book = data
+        .requested_book
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let page = data
+        .requested_page
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (book, page) {
+        (Some(book), Some(page)) => parts.push(format!("deed {book}/{page}")),
+        (Some(book), None) => parts.push(format!("deed {book}")),
+        (None, Some(page)) => parts.push(format!("deed page {page}")),
+        (None, None) => {}
+    }
+    Some(format!("Town record: {}.", parts.join(", ")))
+}
+
 /// The human source names behind the points and gaps, joined for prose.
 pub(crate) fn market_sources(points: &[MarketPoint], gaps: &[MarketGap]) -> String {
     let mut names: Vec<&str> = Vec::new();
@@ -975,9 +1100,35 @@ pub(crate) fn trim_number(value: f64) -> String {
 /// A deal-sheet fact that is not in the pack. Never `0` or `not reported`.
 pub(crate) const NOT_IN_PACK: &str = "not in the pack";
 
+/// The default name for a town record the caller supplied.
+pub fn default_town_record_label() -> String {
+    "town record".to_string()
+}
+
+/// The town-record page the caller named, or `None` when the flag was empty.
+fn town_record_page(data: &ReportData) -> Option<&str> {
+    data.town_record_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+}
+
+/// The source label for a fact the caller read from the town record. It is the
+/// caller's label when a page was named, and `fallback` otherwise.
+fn town_record_source<'a>(data: &'a ReportData, fallback: &'a str) -> &'a str {
+    if town_record_page(data).is_some() {
+        let label = data.town_record_label.trim();
+        if !label.is_empty() {
+            return label;
+        }
+    }
+    fallback
+}
+
 /// The deal-sheet rows as `[item, value, source]`. A row whose value is not
 /// fully known is omitted, never shown as a sentinel.
 pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
+    let assessed = deal_assessed(data);
     let rows = vec![
         deal_fact_row("Address, SPAN, town", deal_address(data)),
         deal_fact_row("Owner, acreage", deal_owner(data)),
@@ -985,18 +1136,13 @@ pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
             "Building: beds, baths, living area, year built",
             deal_building(data),
         ),
-        deal_fact_row(
-            "Assessed: current, prior, reappraisal delta",
-            deal_assessed(data),
-        ),
-        deal_fact_row(
-            "Annual tax: class estimate, rate, prior tax",
-            deal_tax(data),
-        ),
+        deal_fact_row(deal_assessed_label(&assessed.0), assessed),
+        deal_fact_row(deal_tax_label(data), deal_tax(data)),
         deal_fact_row(
             "Last sale: date, price, deed book/page",
             deal_last_sale(data),
         ),
+        deal_fact_row("Current deed: date, book/page", deal_current_deed(data)),
         deal_row("Flood: zone, SFHA yes/no", deal_flood(data), "FEMA"),
         deal_row(
             "Permits: none on file / permit numbers; plan count",
@@ -1136,27 +1282,51 @@ fn deal_building(data: &ReportData) -> (String, String) {
     if let Some(card) = &data.assessor {
         return (live_deal_building(card), "VGSI".to_string());
     }
-    let Some(facts) = &data.records_facts else {
-        return (NOT_IN_PACK.to_string(), String::new());
-    };
-    let mut parts = Vec::new();
-    if let Some(beds) = facts.beds {
-        parts.push(format!("{beds} beds"));
+    if let Some(facts) = &data.records_facts {
+        let parts = building_parts(
+            facts.beds,
+            facts.baths,
+            facts.living_area_sqft.map(|area| area as f64),
+            facts.year_built,
+        );
+        if !parts.is_empty() {
+            return (parts.join("; "), facts.building_source().to_string());
+        }
     }
-    if let Some(baths) = facts.baths {
-        parts.push(format!("{baths} baths"));
-    }
-    if let Some(area) = facts.living_area_sqft {
-        parts.push(format!("{area} sqft"));
-    }
-    if let Some(year) = facts.year_built {
-        parts.push(format!("built {year}"));
-    }
+    // The listing flags fill the row when no saved card carries the building.
+    let parts = building_parts(
+        data.requested_beds,
+        data.requested_baths,
+        data.requested_sqft.map(f64::from),
+        data.requested_year,
+    );
     if parts.is_empty() {
         (NOT_IN_PACK.to_string(), String::new())
     } else {
-        (parts.join("; "), facts.building_source().to_string())
+        (parts.join("; "), "listing".to_string())
     }
+}
+
+fn building_parts(
+    beds: Option<f64>,
+    baths: Option<f64>,
+    living_area_sqft: Option<f64>,
+    year_built: Option<i64>,
+) -> Vec<String> {
+    let mut parts = Vec::new();
+    if let Some(beds) = beds {
+        parts.push(format!("{} beds", trim_number(beds)));
+    }
+    if let Some(baths) = baths {
+        parts.push(format!("{} baths", trim_number(baths)));
+    }
+    if let Some(area) = living_area_sqft {
+        parts.push(format!("{} sqft", trim_number(area)));
+    }
+    if let Some(year) = year_built {
+        parts.push(format!("built {year}"));
+    }
+    parts
 }
 
 fn live_deal_building(card: &AssessorCard) -> String {
@@ -1224,6 +1394,15 @@ fn deal_assessed(data: &ReportData) -> (String, String) {
         } else if let Some(records) = records {
             sources.push(records.parcel_source());
         }
+    } else if let Some(value) = data
+        .parcel
+        .as_ref()
+        .and_then(|parcel| parcel.total_value)
+        .filter(|value| *value > 0)
+    {
+        // VCGI carries the current value when no record supplied one.
+        parts.push(format!("current ${}", money(value)));
+        sources.push("VCGI");
     }
     // VCGI carries the prior year. The row names the reappraisal delta, so
     // print it whenever the grand list and VCGI disagree.
@@ -1259,6 +1438,32 @@ fn deal_assessed(data: &ReportData) -> (String, String) {
     }
 }
 
+/// The assessed row promises a prior year and a reappraisal delta. When only
+/// the current value is known, the label says exactly that.
+fn deal_assessed_label(value: &str) -> &'static str {
+    if value.contains(';') {
+        "Assessed: current, prior, reappraisal delta"
+    } else {
+        "Assessed value"
+    }
+}
+
+/// The tax row promises a class, a rate, and a prior bill. The full label is
+/// honest only when the town record or the saved text supplies that structure;
+/// a single manual figure is just the annual tax.
+fn deal_tax_label(data: &ReportData) -> &'static str {
+    let structured = data.town.is_some()
+        || data.records_facts.as_ref().is_some_and(|facts| {
+            facts.tax.is_some()
+                && (facts.tax_rate.is_some() || facts.tax_rate_nonresident.is_some())
+        });
+    if structured {
+        "Annual tax: class estimate, rate, prior tax"
+    } else {
+        "Annual tax"
+    }
+}
+
 fn deal_tax(data: &ReportData) -> (String, String) {
     if data.town.is_none() {
         return deal_tax_fallback(data);
@@ -1268,7 +1473,10 @@ fn deal_tax(data: &ReportData) -> (String, String) {
 
 fn deal_tax_fallback(data: &ReportData) -> (String, String) {
     if let Some(tax) = data.requested_tax {
-        return (money_float(Some(tax)), "requested".to_string());
+        return (
+            money_float(Some(tax)),
+            town_record_source(data, "requested").to_string(),
+        );
     }
     let Some(facts) = &data.records_facts else {
         return (NOT_IN_PACK.to_string(), String::new());
@@ -1276,6 +1484,7 @@ fn deal_tax_fallback(data: &ReportData) -> (String, String) {
     let Some(tax) = facts.tax else {
         return (NOT_IN_PACK.to_string(), String::new());
     };
+    let source = town_record_source(data, facts.tax_source()).to_string();
     let fy = facts
         .tax_fy
         .map(|fy| format!("FY{fy} "))
@@ -1294,7 +1503,7 @@ nonresident estimate {} at rate {nonresident:.4}",
             money_float(Some(resident_tax)),
             money_float(Some(nonresident_tax))
         );
-        return (value, facts.tax_source().to_string());
+        return (value, source);
     }
     let class = facts.tax_class.as_deref().unwrap_or("unknown");
     let value = match facts.tax_rate {
@@ -1304,7 +1513,7 @@ nonresident estimate {} at rate {nonresident:.4}",
         ),
         None => format!("grand list {}", money_float(Some(tax))),
     };
-    (value, facts.tax_source().to_string())
+    (value, source)
 }
 
 fn live_deal_tax(data: &ReportData) -> String {
@@ -1359,10 +1568,29 @@ fn live_deal_tax(data: &ReportData) -> String {
 }
 
 fn deal_last_sale(data: &ReportData) -> (String, String) {
-    if let Some(transfer) = data
+    // A sale the caller read from the town record is the pack's stated last
+    // sale, unless the transfer layer already carries a newer one. The table
+    // in Sale history stays as its own source.
+    let manual_date = data
+        .requested_last_sale_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let newest = data
         .transfers
         .iter()
-        .max_by(|left, right| left.close_date.cmp(&right.close_date))
+        .max_by(|left, right| left.close_date.cmp(&right.close_date));
+    let town_record_sale = town_record_page(data).is_some()
+        && (manual_date.is_some() || data.requested_last_sale_price.is_some());
+    let newer_transfer = newest.is_some_and(|transfer| match manual_date {
+        Some(date) => transfer
+            .close_date
+            .as_deref()
+            .is_some_and(|transfer_date| transfer_date > date),
+        None => true,
+    });
+    if let Some(transfer) = newest
+        && (!town_record_sale || newer_transfer)
     {
         let date = transfer
             .close_date
@@ -1403,17 +1631,17 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     if let Some(date) = date {
         parts.push(date.to_string());
         if data.requested_last_sale_date.is_some() {
-            sources.push("requested");
+            sources.push(town_record_source(data, "requested"));
         } else if let Some(records) = records {
-            sources.push(records.last_sale_source());
+            sources.push(town_record_source(data, records.last_sale_source()));
         }
     }
     if let Some(price) = price {
         parts.push(format!("${}", money(price)));
         if data.requested_last_sale_price.is_some() {
-            sources.push("requested");
+            sources.push(town_record_source(data, "requested"));
         } else if let Some(records) = records {
-            sources.push(records.last_sale_source());
+            sources.push(town_record_source(data, records.last_sale_source()));
         }
     }
     let deed = match (book, page) {
@@ -1425,15 +1653,53 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     if let Some(deed) = deed {
         parts.push(deed);
         if data.requested_book.is_some() || data.requested_page.is_some() {
-            sources.push("requested");
+            sources.push(town_record_source(data, "requested"));
         } else if let Some(records) = records {
-            sources.push(records.last_sale_source());
+            sources.push(town_record_source(data, records.last_sale_source()));
         }
     }
     if parts.is_empty() {
         (NOT_IN_PACK.to_string(), String::new())
     } else {
         (parts.join("; "), deal_sources(&sources))
+    }
+}
+
+/// The `Current deed` row. It is separate from the last sale: a deed can name
+/// an owner and a book/page the transfer layer never indexed.
+fn deal_current_deed(data: &ReportData) -> (String, String) {
+    let date = data
+        .requested_deed_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let book = data
+        .requested_deed_book
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let page = data
+        .requested_deed_page
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let mut parts = Vec::new();
+    if let Some(date) = date {
+        parts.push(date.to_string());
+    }
+    match (book, page) {
+        (Some(book), Some(page)) => parts.push(format!("{book}/{page}")),
+        (Some(book), None) => parts.push(book.to_string()),
+        (None, Some(page)) => parts.push(format!("page {page}")),
+        (None, None) => {}
+    }
+    if parts.is_empty() {
+        (NOT_IN_PACK.to_string(), String::new())
+    } else {
+        (
+            parts.join("; "),
+            town_record_source(data, "requested").to_string(),
+        )
     }
 }
 
@@ -1789,6 +2055,7 @@ mod tests {
     fn parcel() -> Parcel {
         Parcel {
             span: "999-999-10001".to_string(),
+            parcid: Some("024-3-142-000".to_string()),
             town: "KILLINGTON".to_string(),
             address: "1 TEST ROAD".to_string(),
             owner: Some("SAMPLE OWNER ONE".to_string()),
@@ -2114,6 +2381,11 @@ mod tests {
             requested_book: None,
             requested_page: None,
             requested_tax: None,
+            town_record_url: None,
+            town_record_label: "town record".to_string(),
+            requested_deed_date: None,
+            requested_deed_book: None,
+            requested_deed_page: None,
             records_facts: None,
             flood: Some(flood()),
             offline_notes: std::collections::BTreeMap::new(),
@@ -3128,8 +3400,246 @@ mod tests {
             "a deal sheet row printed the sentinel"
         );
         assert!(rows.iter().any(|row| row[0].starts_with("Address")));
-        assert!(!rows.iter().any(|row| row[0].starts_with("Assessed")));
+        // VCGI carries the current value when no record supplied one.
+        let assessed = rows
+            .iter()
+            .find(|row| row[0].starts_with("Assessed"))
+            .expect("assessed row");
+        assert_eq!(assessed[0], "Assessed value");
+        assert_eq!(assessed[1], "current $250,000");
+        assert_eq!(assessed[2], "VCGI");
         assert!(!rows.iter().any(|row| row[0].starts_with("Permits")));
+    }
+
+    /// The Burlington case: a city record the caller read, with no live town
+    /// adapter. Every figure in the deal sheet comes from a stated source.
+    fn town_record_data() -> ReportData {
+        let mut data = data();
+        data.address = "1 Test Road, Burlington, VT 05401".to_string();
+        data.parcel = Some(Parcel {
+            span: "999-999-10003".to_string(),
+            parcid: Some("024-3-142-000".to_string()),
+            town: "BURLINGTON".to_string(),
+            address: "1 TEST ROAD".to_string(),
+            owner: Some("SAMPLE OWNER ONE".to_string()),
+            acres: Some(0.15),
+            land_value: Some(60_000),
+            improvement_value: Some(273_000),
+            total_value: Some(333_000),
+            gl_year: Some(2025),
+        });
+        data.town = None;
+        data.assessor = None;
+        data.records_facts = None;
+        data.transfers.clear();
+        data.transfers_retrieved_at = None;
+        data.requested_sqft = Some(1488);
+        data.requested_year = Some(1985);
+        data.requested_beds = Some(4.0);
+        data.requested_baths = Some(2.0);
+        data.requested_tax = Some(8_188.0);
+        data.requested_last_sale_date = Some("2012-07-02".to_string());
+        data.requested_last_sale_price = Some(295_000);
+        data.requested_book = Some("1180".to_string());
+        data.requested_page = Some("272".to_string());
+        data.town_record_url =
+            Some("https://property.burlingtonvt.gov/parcel/024-3-142-000".to_string());
+        data.town_record_label = "town record".to_string();
+        data.requested_deed_date = Some("2012-07-02".to_string());
+        data.requested_deed_book = Some("1180".to_string());
+        data.requested_deed_page = Some("272".to_string());
+        data
+    }
+
+    #[test]
+    fn the_town_record_fills_the_deal_sheet_without_contradiction() {
+        let data = town_record_data();
+        let rows = deal_sheet_rows(&data);
+        let row = |prefix: &str| {
+            rows.iter()
+                .find(|row| row[0].starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix} row"))
+        };
+
+        let assessed = row("Assessed");
+        assert_eq!(assessed[0], "Assessed value");
+        assert_eq!(assessed[1], "current $333,000");
+        assert_eq!(assessed[2], "VCGI");
+
+        let building = row("Building");
+        assert_eq!(building[1], "4 beds; 2 baths; 1488 sqft; built 1985");
+        assert_eq!(building[2], "listing");
+
+        let tax = row("Annual tax");
+        assert_eq!(tax[0], "Annual tax");
+        assert_eq!(tax[1], "$8,188");
+        assert_eq!(tax[2], "town record");
+
+        let sale = row("Last sale");
+        assert_eq!(sale[1], "2012-07-02; $295,000; deed 1180/272");
+        assert_eq!(sale[2], "town record");
+
+        let deed = row("Current deed");
+        assert_eq!(deed[0], "Current deed: date, book/page");
+        assert_eq!(deed[1], "2012-07-02; 1180/272");
+        assert_eq!(deed[2], "town record");
+
+        let markdown = markdown::render(&data);
+        assert!(markdown.contains("| Annual tax | $8,188 | town record |"));
+        assert!(
+            markdown
+                .contains("| Current deed: date, book/page | 2012-07-02; 1180/272 | town record |")
+        );
+        assert!(markdown.contains("| Building: beds, baths, living area, year built | 4 beds; 2 baths; 1488 sqft; built 1985 | listing |"));
+    }
+
+    #[test]
+    fn a_newer_transfer_keeps_the_deal_sale_row_on_the_vcgi_layer() {
+        let mut data = town_record_data();
+        data.transfers = vec![transfer()];
+        data.transfers_retrieved_at = Some("2026-11-30".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let sale = rows
+            .iter()
+            .find(|row| row[0].starts_with("Last sale"))
+            .expect("sale row");
+        assert_eq!(sale[1], "2020-01-01; $200,000; deed 100/1");
+        assert_eq!(sale[2], "VCGI");
+    }
+
+    #[test]
+    fn a_town_record_sale_newer_than_the_transfer_layer_wins_the_row() {
+        let mut data = town_record_data();
+        data.requested_last_sale_date = Some("2024-05-01".to_string());
+        data.requested_last_sale_price = Some(420_000);
+        data.transfers = vec![transfer()];
+        data.transfers_retrieved_at = Some("2026-11-30".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let sale = rows
+            .iter()
+            .find(|row| row[0].starts_with("Last sale"))
+            .expect("sale row");
+        assert_eq!(sale[1], "2024-05-01; $420,000; deed 1180/272");
+        assert_eq!(sale[2], "town record");
+    }
+
+    #[test]
+    fn the_town_record_earns_one_sources_row_and_uses_the_given_label() {
+        let mut data = town_record_data();
+        data.town_record_label = "City assessor record".to_string();
+
+        let row = data.town_record_source_row().expect("town record row");
+        assert_eq!(row.source, "City assessor record");
+        assert_eq!(
+            row.figure,
+            "Tax $8,188; last sale 2012-07-02 $295,000; current deed 2012-07-02 1180/272"
+        );
+        assert_eq!(
+            row.url,
+            "https://property.burlingtonvt.gov/parcel/024-3-142-000"
+        );
+        assert_eq!(row.retrieved_at, "2026-11-30");
+
+        let csv = data.sources_csv_string().expect("sources csv");
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let record = reader
+            .records()
+            .map(|row| row.expect("row"))
+            .find(|row| &row[0] == "City assessor record")
+            .expect("town record row");
+        assert_eq!(
+            &record[1],
+            "Tax $8,188; last sale 2012-07-02 $295,000; current deed 2012-07-02 1180/272"
+        );
+        assert_eq!(
+            &record[2],
+            "https://property.burlingtonvt.gov/parcel/024-3-142-000"
+        );
+        assert_eq!(&record[3], "2026-11-30");
+
+        data.town_record_url = None;
+        assert!(data.town_record_source_row().is_none());
+        assert!(
+            !data
+                .sources_csv_string()
+                .expect("csv")
+                .contains("City assessor record")
+        );
+    }
+
+    #[test]
+    fn an_empty_town_record_url_adds_no_row() {
+        let mut data = town_record_data();
+        data.town_record_url = Some("   ".to_string());
+
+        assert!(data.town_record_source_row().is_none());
+    }
+
+    #[test]
+    fn the_sale_history_names_the_town_record_above_the_vcgi_sentence() {
+        let data = town_record_data();
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        let line = "Town record: 2012-07-02, $295,000, deed 1180/272.";
+        assert!(markdown.contains(line), "missing town record line");
+        assert!(markdown.contains(
+            "VCGI's transfer layer returned no rows for this SPAN. The town deed index was not queried."
+        ));
+        let town_line = markdown.find(line).expect("town line");
+        let vcgi = markdown
+            .find("VCGI's transfer layer returned no rows")
+            .expect("vcgi sentence");
+        assert!(
+            town_line < vcgi,
+            "the town line is not above the VCGI sentence"
+        );
+
+        assert!(html.contains(line));
+        assert!(html.contains("transfer layer returned no rows for this SPAN."));
+    }
+
+    #[test]
+    fn the_subject_table_and_data_json_carry_the_parcel_id() {
+        let data = data();
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+        let json: serde_json::Value =
+            serde_json::from_str(&data.to_json_pretty().expect("json")).expect("parse");
+
+        assert!(markdown.contains("| Parcel ID | 024-3-142-000 | VCGI parcels |"));
+        assert!(html.contains("<td>Parcel ID</td>"));
+        assert!(html.contains("<td>024-3-142-000</td>"));
+        assert_eq!(json["parcel"]["parcid"], "024-3-142-000");
+    }
+
+    #[test]
+    fn a_manual_tax_keeps_the_short_label_and_names_the_town_record() {
+        let mut data = data();
+        data.parcel = None;
+        data.town = None;
+        data.assessor = None;
+        data.records_facts = None;
+        data.requested_tax = Some(8_188.0);
+
+        let rows = deal_sheet_rows(&data);
+        let tax = rows
+            .iter()
+            .find(|row| row[0].starts_with("Annual tax"))
+            .expect("tax row");
+        assert_eq!(tax[0], "Annual tax");
+        assert_eq!(tax[1], "$8,188");
+        assert_eq!(tax[2], "requested");
+
+        data.town_record_url = Some("https://example.test/town".to_string());
+        let rows = deal_sheet_rows(&data);
+        let tax = rows
+            .iter()
+            .find(|row| row[0].starts_with("Annual tax"))
+            .expect("tax row");
+        assert_eq!(tax[2], "town record");
     }
 
     fn records_facts() -> RecordFacts {
@@ -3359,6 +3869,10 @@ nonresident estimate $5,700 at rate 1.9000"
         empty.flood = None;
         empty.records = None;
         empty.transfers.clear();
+        empty.requested_sqft = None;
+        empty.requested_year = None;
+        empty.requested_beds = None;
+        empty.requested_baths = None;
 
         assert!(deal_sheet_rows(&empty).is_empty());
         assert!(!markdown::render(&empty).contains("## Deal sheet"));
@@ -3415,7 +3929,8 @@ nonresident estimate $5,700 at rate 1.9000"
         assert!(markdown.contains(
             "- Deed: [VMCTA land records directory](https://vmcta.org/Vermont_Land_Records_Online)."
         ));
-        assert!(markdown.contains("- Town zoning / CO / tax bill: town office."));
+        assert!(markdown.contains("- Tax: town office."));
+        assert!(!markdown.contains("Permits, zoning, CO"));
         assert!(markdown.contains(
             "- Road class: [VTrans town highway map](https://vtrans.vermont.gov/planning/maps/town-maps)."
         ));
@@ -3423,7 +3938,7 @@ nonresident estimate $5,700 at rate 1.9000"
         assert!(html.contains(
             "<li>Deed: <a href=\"https://vmcta.org/Vermont_Land_Records_Online\">VMCTA land records directory</a>.</li>"
         ));
-        assert!(html.contains("<li>Town zoning / CO / tax bill: town office.</li>"));
+        assert!(html.contains("<li>Tax: town office.</li>"));
         assert!(!markdown.contains("[RECORDhub]("));
         assert!(!markdown.contains("Vermont Parcel Viewer"));
     }
@@ -3451,7 +3966,10 @@ nonresident estimate $5,700 at rate 1.9000"
             "- Deed: [City land records](https://www.burlingtonvt.gov/211/Land-Records)."
         ));
         assert!(markdown.contains(
-            "- Town zoning / CO / tax bill: [City tax page](https://www.burlingtonvt.gov/429/Property-Tax-Calculator)."
+            "- Tax: [City tax page](https://www.burlingtonvt.gov/429/Property-Tax-Calculator)."
+        ));
+        assert!(markdown.contains(
+            "- Permits, zoning, CO: [permit portal](https://burlingtonvt.portal.opengov.com/)."
         ));
         assert!(
             html.contains(
@@ -3464,6 +3982,9 @@ nonresident estimate $5,700 at rate 1.9000"
         assert!(html.contains(
             "<a href=\"https://www.burlingtonvt.gov/429/Property-Tax-Calculator\">City tax page</a>"
         ));
+        assert!(
+            html.contains("<a href=\"https://burlingtonvt.portal.opengov.com/\">permit portal</a>")
+        );
         assert!(!markdown.contains("gis.vgsi.com"));
         assert!(!markdown.contains("recordhub.cottsystems.com"));
         assert!(!html.contains("gis.vgsi.com"));

@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 use crate::report::{
     ParcelLinks, RecordStatus, ReportData, WORKSHEET_DATE, deal_sheet_rows, empty_sales_note,
     existing_building, market_area, market_date, market_metric_label, market_source,
-    market_sources, market_value, market_yoy, money, money_float, trim_number,
+    market_sources, market_value, market_yoy, money, money_float, town_record_sale_line,
+    trim_number,
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
@@ -221,16 +222,25 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
         }
     }
 
-    if !(saved.contains("zoning")
-        && saved.contains("certificate-of-occupancy")
-        && saved.contains("tax-bill"))
+    // A town portal serves permits, zoning, and the CO. It is not the tax
+    // bill, so it gets its own bullet instead of riding the tax route.
+    if !(saved.contains("zoning") && saved.contains("certificate-of-occupancy"))
+        && let Some(url) = links.permit_portal_url.as_deref()
     {
+        let _ = writeln!(
+            out,
+            "<li>Permits, zoning, CO: <a href=\"{}\">permit portal</a>.</li>",
+            esc(url)
+        );
+    }
+
+    if !saved.contains("tax-bill") {
         match &links.tax_url {
             Some(url) => {
                 let label = links.tax_label.as_deref().unwrap_or("town office");
                 let _ = writeln!(
                     out,
-                    "<li>Town zoning / CO / tax bill: <a href=\"{}\">{}</a>.</li>",
+                    "<li>Tax: <a href=\"{}\">{}</a>.</li>",
                     esc(url),
                     esc(label)
                 );
@@ -239,11 +249,11 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
                 Some(url) => {
                     let _ = writeln!(
                         out,
-                        "<li>Town zoning / CO / tax bill: <a href=\"{}\">town office</a>.</li>",
+                        "<li>Tax: <a href=\"{}\">town office</a>.</li>",
                         esc(url)
                     );
                 }
-                None => out.push_str("<li>Town zoning / CO / tax bill: town office.</li>\n"),
+                None => out.push_str("<li>Tax: town office.</li>\n"),
             },
         }
     }
@@ -278,8 +288,16 @@ fn section_subject(out: &mut String, data: &ReportData) {
             let mut rows = vec![
                 sourced_row("Address", &parcel.address, "VCGI parcels", date),
                 sourced_row("SPAN", &parcel.span, "VCGI parcels", date),
-                sourced_row("Town", &parcel.town, "VCGI parcels", date),
             ];
+            if let Some(parcid) = parcel
+                .parcid
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                rows.push(sourced_row("Parcel ID", parcid, "VCGI parcels", date));
+            }
+            rows.push(sourced_row("Town", &parcel.town, "VCGI parcels", date));
             match &data.town {
                 Some(town) => {
                     let source = format!(
@@ -896,11 +914,15 @@ fn sourced_row(label: &str, value: &str, source: &str, date: &str) -> Vec<String
 
 fn section_sales(out: &mut String, data: &ReportData) {
     let has_gap = data.gaps.iter().any(|gap| gap.section == "Sale history");
-    if data.transfers.is_empty() && has_gap {
+    let town_line = town_record_sale_line(data);
+    if data.transfers.is_empty() && has_gap && town_line.is_none() {
         return;
     }
     out.push_str("<h2>Sale history</h2>\n");
     if data.transfers.is_empty() {
+        if let Some(line) = town_line {
+            let _ = writeln!(out, "<p>{}</p>", esc(&line));
+        }
         let _ = writeln!(out, "<p>{}</p>", esc(empty_sales_note(data)));
     } else {
         let date = data

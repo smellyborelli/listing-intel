@@ -22,6 +22,9 @@
 | `listing-intel report --permits-pdf FILE` | Copy a saved WWDocs project page to `records/permits/wwdocs-project.pdf` |
 | `listing-intel report --plans-dir DIR` | Copy every PDF in the folder to `records/permits/plans/` |
 | `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed/deed-index.pdf` |
+| `listing-intel report --tax N --last-sale-date D --last-sale-price N` | Put town-record tax and sale facts on the deal sheet |
+| `listing-intel report --town-record-url URL` | Attribute the tax, sale, and deed rows to that town record page |
+| `listing-intel report --deed-date D --deed-book B --deed-page P` | Add the current deed row |
 | `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
 
 The report also takes `--active-csv`, `--rentals-csv`, `--town`, `--zip`,
@@ -31,9 +34,9 @@ The report also takes `--active-csv`, `--rentals-csv`, `--town`, `--zip`,
 The PDF flags and `--records-dir` copy files a person already saved. The tool
 never fetches `gis.vgsi.com`, `anrweb.vt.gov`, or `recordhub.cottsystems.com`.
 Every pack writes `records/manifest.csv`; an unsupplied canonical record is a
-`missing` row with a save instruction. The Markdown and HTML open with an
-eleven-row deal sheet and carry a Records section with the category table, the
+`missing` row with a save instruction. The Markdown and HTML open with a
+twelve-row deal sheet and carry a Records section with the category table, the
 missing list, and the applicable parcel, permit, deed, and survey links. The
-eleventh deal-sheet row gives the rental count, the median rent, and the median
+twelfth deal-sheet row gives the rental count, the median rent, and the median
 rent per square foot from the rental CSV. It reads `not in the pack` when no
 rental CSV was passed.

@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Parcel {
     pub span: String,
+    /// The statewide parcel id (`PARCID`), e.g. `024-3-142-000`.
+    #[serde(default)]
+    pub parcid: Option<String>,
     pub town: String,
     pub address: String,
     pub owner: Option<String>,

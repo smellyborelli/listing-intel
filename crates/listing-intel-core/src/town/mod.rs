@@ -232,11 +232,19 @@ pub fn title_case_town(name: &str) -> String {
 }
 
 /// The named gap used when a town has no adapter. The record is `None`; this
-/// sentence keeps the report honest about why.
-pub fn not_configured_gap(town: &str) -> String {
-    format!(
-        "No town adapter is configured for {town}. The pack contains no town assessment or tax."
-    )
+/// sentence keeps the report honest about why without claiming the pack has no
+/// tax or sale facts, which may have come from the town record the caller
+/// supplied.
+pub fn not_configured_gap(town: &str, town_record_supplied: bool) -> String {
+    if town_record_supplied {
+        format!(
+            "No town adapter is configured for {town}. The tax and sale facts come from the town record supplied with this run."
+        )
+    } else {
+        format!(
+            "No town adapter is configured for {town}. No town record was fetched for this parcel."
+        )
+    }
 }
 
 /// `$HOME/.cache/listing-intel/town/{slug}`, never inside the repository.
@@ -778,6 +786,7 @@ mod tests {
     fn parcel(span: &str, address: &str, owner: &str, acres: f64) -> Parcel {
         Parcel {
             span: span.to_string(),
+            parcid: None,
             town: "KILLINGTON".to_string(),
             address: address.to_string(),
             owner: Some(owner.to_string()),
@@ -793,7 +802,11 @@ mod tests {
     fn killington_is_configured_and_another_town_is_a_named_gap() {
         assert_eq!(town_config("killington").unwrap().name, "KILLINGTON");
         assert!(town_config("EXAMPLE").is_none());
-        assert!(not_configured_gap("EXAMPLE").contains("No town adapter"));
+        assert!(not_configured_gap("EXAMPLE", false).contains("No town adapter"));
+        assert!(
+            !not_configured_gap("EXAMPLE", false).contains("contains no town assessment or tax")
+        );
+        assert!(not_configured_gap("EXAMPLE", true).contains("come from the town record"));
         assert!(default_town_cache_dir("KILLINGTON").ends_with("town/killington"));
     }
 
@@ -814,7 +827,10 @@ mod tests {
             "https://www.burlingtonvt.gov/429/Property-Tax-Calculator"
         );
         assert_eq!(sources.tax_label, "City tax page");
-        assert!(sources.permit_portal_url.is_empty());
+        assert_eq!(
+            sources.permit_portal_url,
+            "https://burlingtonvt.portal.opengov.com/"
+        );
         assert!(town_sources("EXAMPLE").is_none());
     }
 

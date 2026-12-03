@@ -19,7 +19,7 @@ pub const CENSUS_GEOCODER: &str =
     "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress";
 
 const PARCEL_FIELDS: &str =
-    "SPAN,TOWN,E911ADDR,ACRESGL,LAND_LV,IMPRV_LV,GLYEAR,OWNER1,OWNER2,PROPTYPE";
+    "SPAN,PARCID,TOWN,E911ADDR,ACRESGL,LAND_LV,IMPRV_LV,GLYEAR,OWNER1,OWNER2,PROPTYPE";
 const E911_FIELDS: &str = "SPAN,PRIMARYADDRESS,TOWNNAME";
 const TRANSFER_FIELDS: &str =
     "span,closeDate,ValPdOrTrn,TownBkNum,TownPgNum,prTxEx,TownGlCat,landSize,TownGlValu";
@@ -899,6 +899,7 @@ fn parse_parcel_body(body: &Value) -> Option<Parcel> {
 
     Some(Parcel {
         span,
+        parcid: string_field(attrs, "PARCID").filter(|value| !value.trim().is_empty()),
         town: string_field(attrs, "TOWN").unwrap_or_default(),
         address: string_field(attrs, "E911ADDR").unwrap_or_default(),
         owner: owner_field(attrs),
@@ -1325,6 +1326,23 @@ mod tests {
         assert_eq!(parcel.land_value, None);
         assert_eq!(parcel.improvement_value, Some(50_000));
         assert_eq!(parcel.total_value, None);
+    }
+
+    #[test]
+    fn a_parcel_carries_the_statewide_parcel_id() {
+        let body = json!({
+            "features": [{
+                "attributes": {
+                    "SPAN": "024-3-142-000",
+                    "PARCID": "024-3-142-000",
+                    "TOWN": "BURLINGTON"
+                }
+            }]
+        });
+        let parcel = parse_parcel_body(&body).expect("parcel");
+
+        assert!(PARCEL_FIELDS.contains("PARCID"));
+        assert_eq!(parcel.parcid.as_deref(), Some("024-3-142-000"));
     }
 
     #[test]
