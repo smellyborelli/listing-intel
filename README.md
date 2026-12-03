@@ -20,6 +20,25 @@ The installer puts the skill in `~/.agents/skills/listing-intel` with the CLI
 and the OCR helper in its `bin/`. Antigravity loads it by name. Then one address
 makes a pack.
 
+## Install prompt
+
+Paste this into Antigravity (or any agent with terminal access) if you want it
+to do the install for you:
+
+```text
+Install the listing-intel skill on this Mac.
+
+Download https://github.com/smellyborelli/listing-intel/archive/refs/heads/main.zip,
+unzip it, and run `bash scripts/install-skill.sh` from the unzipped folder.
+
+Check that `~/.agents/skills/listing-intel/bin/listing-intel --version` and
+`~/.agents/skills/listing-intel/bin/listing-intel-ocr --version` each print a
+version. If macOS blocks either binary, run
+`xattr -d com.apple.quarantine` on it.
+
+Then tell me to restart Antigravity and start a new chat.
+```
+
 ## Setup prompt
 
 Copy this block into Antigravity:
