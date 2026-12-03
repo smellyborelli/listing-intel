@@ -54,13 +54,19 @@ export. Steps are in `## CMA`; the files stay local.
 cd ~/.agents/skills/listing-intel
 bin/listing-intel report --address "<address>" --desktop \
   [--sqft <living area>] [--list-price <price>] [--year <year>] \
-  [--beds <n>] [--baths <n>]
+  [--beds <n>] [--baths <n>] [--acres <acres>] \
+  [--tax <annual tax>] [--last-sale-date <date>] [--last-sale-price <price>] \
+  [--book <book>] [--page <page>]
 bin/listing-intel cards --address "<address>"
 ```
 
 Pass the listing values the listing page gives (`--sqft`, `--list-price`,
-`--year`, `--beds`, `--baths`). The Build table uses them and prints only the
-known rows.
+`--year`, `--beds`, `--baths`, `--acres`). The Build table uses them and prints
+only the known rows.
+
+When the report names a public town record, read it. Copy its annual tax, last
+sale, and deed book/page, then rerun with `--tax`, `--last-sale-date`,
+`--last-sale-price`, `--book`, and `--page`. Cite the record in the chat.
 
 The report's last line is `Pack: <path>`. Open that folder. Read the sections
 that exist in `report.md`; empty sections are omitted. Do not read the full
@@ -86,8 +92,9 @@ Pull these yourself links.
 1. Town site: download the latest grand list, tax rates, tax bill, zoning, and
    lister card.
 2. WWDocs: browser, SPAN search, save the project page and the plan PDFs.
-3. VGSI: browser, parcel page, save the card.
-4. Town clerk: download the deed index or land-records page.
+3. Assessor: open the link the report gives in Pull these yourself; save the
+   card or record page.
+4. Land records: open the report's land-records link; save the deed index.
 5. Put the files in `records/` with these names, then rerun.
 
 ```sh
@@ -112,10 +119,12 @@ site-plan.pdf
 bids.pdf
 ```
 
-If the town has no VGSI card or no RECORDhub tenant, search the official town
-site for the lister's property card and the clerk's land records, and save
-those with a direct download. If a site needs a login or payment, ask the
-person for the file and name the blocker in the pack.
+The report's links are town-specific. Use the assessor, land-records, and tax
+links it gives. The three restricted hosts still need a browser save. If a site
+needs a login or payment, ask the person and name the blocker in the pack.
+
+Read the saved lister card or tax bill. Pass its annual tax, last sale, and
+deed facts with the report flags. Cite the record in the chat.
 
 ## CMA
 
@@ -151,12 +160,12 @@ deal-sheet table.
 
 **<price/status>** · MLS <id> [listing]
 **Specs:** <beds> bd · <baths> ba · <sqft> sqft · built <year> · <acres> ac [listing/pack]
-**Parcel:** SPAN <span> · <owner> · last sale <date> <price> [VCGI]
+**Parcel:** SPAN <span> · <owner> · last sale <date> <price> [town/VCGI]
 **Assessment & tax:** <assessed> · <annual tax> [town]
 **Flood:** <zone> · SFHA <yes/no> [FEMA]
 **Comps:** <N> sold · median <$> · <$/sqft> · range <$low>–<$high>; <N> active · median list <$> [MLS]
 **Market:** 30-yr <rate>% · ZIP home value <$> (<yoy>) · for-sale <N> (<yoy>) [FRED/Zillow]
-**Public records:** <N> saved — <permits, plans, deed, town files>; pull links in the pack
+**Public records:** <N> saved — <permits, plans, deed, town files>; missing rows and the pack's links
 **Gaps:** <the three facts that would most improve the pack>
 ```
 
@@ -170,6 +179,11 @@ Before the chat answer, check the pack:
 
 - Every figure in the chat traces to the pack or the listing page.
 - The deal sheet agrees with the assessor card and grand-list text.
+- The Market header county matches the town's county. Never infer the county
+  from the ZIP.
+- A source that was not queried is not a negative. Do not write "no recorded
+  transfers" when the deed index was not queried.
+- Do not claim a link the pack does not have. Name the gap.
 - Each town-text excerpt contains the matched owner or address line; drop
   every excerpt that does not.
 - No section is a placeholder; a section with no data is absent.
