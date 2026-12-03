@@ -56,6 +56,7 @@ bin/listing-intel report --address "<address>" --town "<town>" --desktop \
   [--sqft <living area>] [--list-price <price>] [--year <year>] \
   [--beds <n>] [--baths <n>] [--acres <acres>] \
   [--listing-url <url>] [--mls-id <id>] \
+  [--assessed <grand-list value>] [--owner <owner>] [--span <span>] \
   [--tax <annual tax>] [--last-sale-date <date>] [--last-sale-price <price>] \
   [--book <book>] [--page <page>] \
   [--town-record-url <url>] [--town-record-label <name>] \
@@ -83,8 +84,9 @@ flag.
 
 When the report names a public town record, read it. A town record is usually
 several documents, not one page. Copy each fact from the document that actually
-contains it and rerun with `--tax`, `--last-sale-date`, `--last-sale-price`,
-`--book`, `--page`, `--deed-date`, `--deed-book`, and `--deed-page`.
+contains it and rerun with `--assessed`, `--owner`, `--tax`, `--last-sale-date`,
+`--last-sale-price`, `--book`, `--page`, `--deed-date`, `--deed-book`, and
+`--deed-page`.
 
 Cite the document that carries the fact. Never cite a document as the source of
 a fact it does not contain — including a deed reference in a sales report:
@@ -103,23 +105,25 @@ a fact it does not contain — including a deed reference in a sales report:
   from the grand-list page (`--town-record-url` and `--town-record-label`)
   that carries the assessed value and owner. Name its water/sewer/CSO
   composition when the card shows one.
-- Assessed value and owner: the grand list.
+- Assessed value and owner: the grand list. Pass that page with
+  `--town-record-url` and `--town-record-label`; `sources.csv` gains one
+  grand-list row carrying the assessed value, owner, and year, and the deal
+  sheet's `Assessed value` row cites it. Never label a sale, deed, or tax
+  figure with the grand-list page: those keep their own labels.
 - CAMA or property-card values: the `## Assessor card (CAMA)` section in the
   report and the `Property record card (CAMA)` row in `sources.csv`. Link it
   when the chat cites those values, and name a stale CAMA value as stale.
 
 Pass the page with each fact: `--tax-source-label` and `--tax-source-url`
 (the rate page), `--sale-source-label` and `--sale-source-url` (the manual
-sale's page), `--deed-source-label` and `--deed-source-url`. When one page
-carries the tax, sale, and current deed, `--town-record-url` and
-`--town-record-label` cover them; the per-fact flags default to that page. A
-grand-list page is the value source (assessed value and owner), not the tax
-source: when the rate card lives on another page, pass `--tax-source-label`
-and `--tax-source-url` so the tax row names the rate page. The deal sheet and
-`sources.csv` then name each fact's own page, one row per distinct URL; do not
-leave the facts only in the chat. The Sale history table lists the manual sale
-as a row beside the transfer rows, each with its own source and retrieved
-date.
+sale's page), `--deed-source-label` and `--deed-source-url`. The grand-list
+page (`--town-record-url` and `--town-record-label`) covers the assessed value,
+owner, and year only; it does not stand in for the tax, sale, or deed. When one
+page carries the tax, sale, and current deed, pass that page with the per-fact
+flags. The deal sheet and `sources.csv` then name each fact's own page, one row
+per distinct URL; do not leave the facts only in the chat. The Sale history
+table lists the manual sale as a row beside the transfer rows, each with its
+own source and retrieved date.
 
 When the tax is grand list value times rate, pass `--tax-estimated`. Split
 homestead and nonhomestead when the record gives both. The deal sheet row then
@@ -145,10 +149,13 @@ outside the rate. Check the town's utility pages and warrants; when one bills
 the parcel, name it in the tax basis. "The rate has no sewer component" is
 true; "no sewer" is not.
 
-When you read the CAMA property card, pass the card's note and its exact page:
-`--cama-note "<owner, sale, beds, or stale values the card shows>"` and
-`--cama-source-url "<the card URL>"`. The report prints them in
-`## Assessor card (CAMA)`, and `sources.csv` cites that URL on the
+Pass the property-card note on every run, whether or not you could read the
+card: `--cama-note "<the portal, and what the card shows or why it was not
+read>"`. When the card is unread, the note names the portal and the reason
+(Brattleboro: `AxisGIS property card: session unreadable; the card was not
+read.`), so `## Assessor card (CAMA)` carries the attempt instead of silence.
+Add `--cama-source-url "<the exact card URL>"` when you have it; otherwise the
+registry's card page stands in, and `sources.csv` cites that URL on the
 `Property record card (CAMA)` row. Both facts live in the report; the chat
 points at the section, never at a chat-only note.
 
@@ -283,8 +290,8 @@ three.
 
 The CAMA note and the tax estimate basis are printed in the report: the
 `## Assessor card (CAMA)` section and the `Tax basis:` line under the Deal
-sheet tax row. The chat points at those report lines; it does not restate them
-as a chat-only fact.
+sheet tax row. The CAMA note is there even when the card was unread. The chat
+points at those report lines; it does not restate them as a chat-only fact.
 
 Quote the record file when a town value comes from a saved document. Quote the
 listing when a spec comes from the listing page. The MLS id in that first line
@@ -302,6 +309,9 @@ Before the chat answer, check the pack:
   the grand list, CAMA values to the property-card page. The deal sheet agrees
   with the assessor card and grand-list text, and every town-record fact it
   carries has its own `sources.csv` row.
+- The `## Assessor card (CAMA)` section carries the property-card note even
+  when the card was unread; the note names the portal and the reason. An
+  unread card with no note is a gap, not silence.
 - The deal sheet last sale is a transfer with consideration and no exemption.
   A $0 or exempt row is the current deed, named with its exemption; it is
   never the last sale. The Build `Last sale $/sqft` divides that deal-sheet

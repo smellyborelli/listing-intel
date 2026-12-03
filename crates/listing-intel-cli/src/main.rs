@@ -214,7 +214,7 @@ enum Command {
         /// Annual tax in dollars.
         #[arg(long)]
         tax: Option<f64>,
-        /// The town record page the tax, last sale, and current deed came from.
+        /// The grand-list page the assessed value, owner, and year came from.
         #[arg(long)]
         town_record_url: Option<String>,
         /// The source name shown for that page. Defaults to "town record".

@@ -23,10 +23,10 @@
 | `listing-intel report --plans-dir DIR` | Copy every PDF in the folder to `records/permits/plans/` |
 | `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed/deed-index.pdf` |
 | `listing-intel report --tax N --last-sale-date D --last-sale-price N` | Put town-record tax and sale facts on the deal sheet |
-| `listing-intel report --town-record-url URL` | Attribute the tax, sale, and deed rows to that town record page |
-| `listing-intel report --tax-source-label NAME --tax-source-url URL` | Name the page the annual tax came from; defaults to the town record |
-| `listing-intel report --sale-source-label NAME --sale-source-url URL` | Name the page the last sale came from; defaults to the town record |
-| `listing-intel report --deed-source-label NAME --deed-source-url URL` | Name the page the current deed came from; defaults to the town record |
+| `listing-intel report --town-record-url URL` | Attribute the assessed value, owner, and grand-list year to that town grand-list page |
+| `listing-intel report --tax-source-label NAME --tax-source-url URL` | Name the page the annual tax came from; the grand-list page is not the tax source |
+| `listing-intel report --sale-source-label NAME --sale-source-url URL` | Name the page the last sale came from; the grand-list page is not the sale source |
+| `listing-intel report --deed-source-label NAME --deed-source-url URL` | Name the page the current deed came from; the grand-list page is not the deed source |
 | `listing-intel report --tax-estimated` | Label the deal-sheet tax row `Estimated annual tax`, not `Annual tax` |
 | `listing-intel report --listing-url URL --mls-id ID` | Attribute the listing price and building rows to that page and MLS id |
 | `listing-intel report --deed-date D --deed-book B --deed-page P` | Add the current deed row |

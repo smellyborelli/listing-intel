@@ -947,6 +947,47 @@ mod tests {
     }
 
     #[test]
+    fn brattleboro_publishes_its_records_and_the_2026_as_billed_grand_list() {
+        let sources = town_sources("brattleboro").expect("Brattleboro registry entry");
+
+        assert_eq!(sources.name, "BRATTLEBORO");
+        assert_eq!(
+            sources.assessor_url,
+            "https://brattleboro.gov/assessors-listers"
+        );
+        assert_eq!(sources.assessor_label, "Town assessor");
+        assert_eq!(
+            sources.property_cards_url,
+            "https://www.axisgis.com/BrattleboroVT/"
+        );
+        assert_eq!(sources.property_cards_label, "AxisGIS property cards");
+        assert_eq!(
+            sources.grand_list_url,
+            "https://drive.google.com/file/d/1OwqdHxZ8PyQJfJ5UCFkS-OxWEEy3veHE/view"
+        );
+        assert_eq!(sources.grand_list_label, "2026 As Billed grand list");
+        assert_eq!(sources.grand_list_year, Some(2026));
+        assert_eq!(
+            sources.land_records_url,
+            "https://brattleboro.gov/land-records"
+        );
+        assert_eq!(sources.land_records_label, "Town clerk land records");
+        assert_eq!(
+            sources.tax_url,
+            "https://brattleboro.gov/tax-rates-and-tax-bills"
+        );
+        assert_eq!(sources.tax_label, "Town office");
+        assert_eq!(
+            sources.permit_portal_url,
+            "https://brattleboro.gov/planning-services"
+        );
+        assert_eq!(sources.permit_portal_label, "Planning and ZBA");
+        assert!(!sources.assessor_label.to_lowercase().contains("lister"));
+        assert!(!sources.assessor_label.contains("VGSI"));
+        assert!(!sources.property_cards_label.contains("VGSI"));
+    }
+
+    #[test]
     fn a_registry_entry_may_add_one_url_and_keep_the_default_labels() {
         let sources: TownSources = toml::from_str(
             "name = \"EXAMPLE\"\nassessor_url = \"https://example.test/assessor\"\n",

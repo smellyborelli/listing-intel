@@ -164,6 +164,75 @@ fn a_registry_town_pack_names_its_property_card_and_cama_source() {
 }
 
 #[test]
+fn a_brattleboro_pack_links_its_records_and_carries_an_unread_card_note() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let temp = temp_dir("brattleboro-registry");
+    let out = temp.join("pack");
+    let note = "AxisGIS property card: session unreadable; the card was not read.";
+
+    let output = Command::new(env!("CARGO_BIN_EXE_listing-intel"))
+        .current_dir(&root)
+        .args([
+            "--offline",
+            "report",
+            "--address",
+            "1 Test Hill, Brattleboro, VT 05301",
+            "--town",
+            "Brattleboro",
+            "--cama-note",
+            note,
+            "--out",
+        ])
+        .arg(&out)
+        .output()
+        .expect("run report");
+
+    assert!(
+        output.status.success(),
+        "report failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let markdown = std::fs::read_to_string(out.join("report.md")).expect("report.md");
+    for line in [
+        "- Assessor: [Town assessor](https://brattleboro.gov/assessors-listers).",
+        "- Property cards: [AxisGIS property cards](https://www.axisgis.com/BrattleboroVT/).",
+        "- Grand list: [2026 As Billed grand list](https://drive.google.com/file/d/1OwqdHxZ8PyQJfJ5UCFkS-OxWEEy3veHE/view).",
+        "- Deed: [Town clerk land records](https://brattleboro.gov/land-records).",
+        "- Permits, zoning, CO: [Planning and ZBA](https://brattleboro.gov/planning-services).",
+        "- Tax: [Town office](https://brattleboro.gov/tax-rates-and-tax-bills).",
+    ] {
+        assert!(markdown.contains(line), "missing {line}\n{markdown}");
+    }
+    assert!(markdown.contains("## Assessor card (CAMA)"));
+    assert!(markdown.contains(note));
+    assert!(markdown.contains("| Card | https://www.axisgis.com/BrattleboroVT/ |"));
+    assert!(!markdown.contains("town lister"));
+    assert!(!markdown.contains("VGSI"));
+
+    let sources = std::fs::read_to_string(out.join("sources.csv")).expect("sources.csv");
+    assert_eq!(sources.matches("Property record card (CAMA)").count(), 1);
+    assert!(sources.contains("https://www.axisgis.com/BrattleboroVT/"));
+
+    let data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("data.json")).expect("data.json"))
+            .expect("parse data.json");
+    let assessor = data["gaps"]
+        .as_array()
+        .expect("gaps")
+        .iter()
+        .find(|gap| gap["section"] == "Assessor card")
+        .expect("assessor gap");
+    let message = assessor["message"].as_str().expect("message");
+    assert!(message.contains("Brattleboro"));
+    assert!(message.contains("AxisGIS property cards"));
+    assert!(!message.contains("town lister"));
+    assert!(!message.contains("VGSI"));
+
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
 fn the_tax_rate_page_is_the_tax_source_and_the_grand_list_is_not() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let temp = temp_dir("tax-source");

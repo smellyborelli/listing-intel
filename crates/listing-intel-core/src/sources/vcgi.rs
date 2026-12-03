@@ -24,15 +24,27 @@ const TRANSFER_FIELDS: &str =
     "span,closeDate,ValPdOrTrn,TownBkNum,TownPgNum,prTxEx,TownGlCat,landSize,TownGlValu";
 const FIXTURE_RETRIEVED_AT: &str = "2026-11-30";
 
-const SUFFIX_EXPANSIONS: &[(&str, &str)] = &[
-    ("LN", "LANE"),
-    ("RD", "ROAD"),
-    ("ST", "STREET"),
-    ("AVE", "AVENUE"),
-    ("DR", "DRIVE"),
-    ("CT", "COURT"),
-    ("PL", "PLACE"),
-    ("TER", "TERRACE"),
+/// Street-suffix aliases: the spelled-out suffix and the abbreviation the
+/// E911 layer stores. The exact lookup tries both spellings, and the
+/// house-number fallback folds both to the abbreviation before it compares
+/// tokens, so `1 Example Hill` and `1 Example Hl` reach one point.
+const STREET_SUFFIX_ALIASES: &[(&str, &str)] = &[
+    ("HILL", "HL"),
+    ("DRIVE", "DR"),
+    ("COMMONS", "CMNS"),
+    ("LANE", "LN"),
+    ("ROAD", "RD"),
+    ("STREET", "ST"),
+    ("AVENUE", "AVE"),
+    ("TERRACE", "TER"),
+    ("CIRCLE", "CIR"),
+    ("COURT", "CT"),
+    ("PLACE", "PL"),
+    ("PARKWAY", "PKWY"),
+    ("HIGHWAY", "HWY"),
+    ("ROUTE", "RT"),
+    ("EXTENSION", "EXT"),
+    ("MOUNT", "MT"),
 ];
 
 const ROUTE_VARIANTS: &[&str] = &["US ROUTE", "US RT", "RT", "RTE", "HIGHWAY", "HWY"];
@@ -493,8 +505,9 @@ pub fn normalize_address(raw: &str) -> String {
         .join(" ")
 }
 
-/// Candidate street forms: raw spelling first, then suffix variants, then
-/// route variants. The order is fixed so the exact-match attempts stay stable.
+/// Candidate street forms: raw spelling first, then suffix-alias variants,
+/// then route variants. The order is fixed so the exact-match attempts stay
+/// stable.
 pub fn address_forms(raw: &str) -> Vec<String> {
     let base = normalized_street(raw);
     if base.is_empty() {
@@ -502,26 +515,30 @@ pub fn address_forms(raw: &str) -> Vec<String> {
     }
 
     let mut forms = vec![base.clone()];
-    if let Some(expanded) = replace_last_token(&base, SUFFIX_EXPANSIONS) {
-        if expanded != base && !forms.contains(&expanded) {
-            forms.push(expanded);
-        }
-    }
-    let contracted: Vec<(&str, &str)> = SUFFIX_EXPANSIONS
-        .iter()
-        .map(|(short, long)| (*long, *short))
-        .collect();
-    if let Some(contracted) = replace_last_token(&base, &contracted) {
-        if !forms.contains(&contracted) {
-            forms.push(contracted);
-        }
+    for (long, short) in STREET_SUFFIX_ALIASES {
+        push_form(&mut forms, replace_token(&base, long, short));
+        push_form(&mut forms, replace_token(&base, short, long));
     }
     for variant in route_variants(&base) {
-        if !forms.contains(&variant) {
-            forms.push(variant);
-        }
+        push_form(&mut forms, variant);
     }
     forms
+}
+
+fn push_form(forms: &mut Vec<String>, form: String) {
+    if !form.is_empty() && !forms.contains(&form) {
+        forms.push(form);
+    }
+}
+
+/// Replace every token equal to `from` with `to`. The base spelling is tried
+/// first, so a variant that corrupts an unrelated token can only miss; it
+/// cannot outrank the address the caller wrote.
+fn replace_token(base: &str, from: &str, to: &str) -> String {
+    base.split_whitespace()
+        .map(|token| if token == from { to } else { token })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A street with a route token also yields the common route spellings. A
@@ -721,15 +738,6 @@ fn is_zip_token(token: &str) -> bool {
         && plus.is_none_or(|plus| {
             plus.len() == 4 && plus.chars().all(|character| character.is_ascii_digit())
         })
-}
-
-fn replace_last_token(address: &str, map: &[(&str, &str)]) -> Option<String> {
-    let (head, last) = address.rsplit_once(' ')?;
-    let replacement = map
-        .iter()
-        .find(|(from, _)| *from == last)
-        .map(|(_, to)| *to)?;
-    Some(format!("{head} {replacement}"))
 }
 
 fn fixture_key(address: &str) -> Option<&'static str> {
@@ -1159,8 +1167,9 @@ fn matching_e911_candidates(body: &Value, street: &str) -> Vec<E911Candidate> {
         .collect()
 }
 
-/// The tokens that identify a street. The house number and the noise words
-/// `US`, `LN`, `LANE`, `RD`, and `ROAD` do not count. Route spellings fold to
+/// The tokens that identify a street. The house number and the noise word
+/// `US` do not count. Suffix spellings fold to the abbreviation the E911 layer
+/// stores (`HILL` and `HL` both become `HL`), and route spellings fold to
 /// `ROUTE`.
 fn street_key_tokens(street: &str) -> Vec<String> {
     let normalized = normalize_address(street);
@@ -1169,13 +1178,26 @@ fn street_key_tokens(street: &str) -> Vec<String> {
         if index == 0 && token.chars().all(|character| character.is_ascii_digit()) {
             continue;
         }
-        match token {
-            "US" | "LN" | "LANE" | "RD" | "ROAD" => {}
-            "RT" | "RTE" | "ROUTE" | "HWY" | "HIGHWAY" => keys.push("ROUTE".to_string()),
-            other => keys.push(other.to_string()),
+        if token == "US" {
+            continue;
         }
+        keys.push(canonical_street_token(token).to_string());
     }
     keys
+}
+
+/// One street token in its comparison spelling: route tokens become `ROUTE`,
+/// and either side of a suffix alias becomes the abbreviation.
+fn canonical_street_token(token: &str) -> &str {
+    if is_route_token(token) {
+        return "ROUTE";
+    }
+    for (long, short) in STREET_SUFFIX_ALIASES {
+        if token == *long || token == *short {
+            return short;
+        }
+    }
+    token
 }
 
 fn house_number(street: &str) -> Option<&str> {
@@ -1480,6 +1502,30 @@ mod tests {
         assert!(abbreviated.contains(&"1 TEST ROAD".to_string()));
         assert!(expanded.contains(&"1 TEST ROAD".to_string()));
         assert!(expanded.contains(&"1 TEST RD".to_string()));
+    }
+
+    #[test]
+    fn a_spelled_suffix_also_tries_the_e911_alias() {
+        let forms = address_forms("1 Test Hill");
+
+        assert!(forms.contains(&"1 TEST HILL".to_string()));
+        assert!(forms.contains(&"1 TEST HL".to_string()));
+        assert_eq!(
+            street_key_tokens("1 Test Hill"),
+            street_key_tokens("1 Test Hl")
+        );
+        assert_eq!(
+            street_key_tokens("1 Test Commons"),
+            street_key_tokens("1 Test Cmns")
+        );
+        assert_eq!(
+            street_key_tokens("1 Test Extension"),
+            street_key_tokens("1 Test Ext")
+        );
+        assert_ne!(
+            street_key_tokens("1 Test Hill"),
+            street_key_tokens("1 Test Road")
+        );
     }
 
     #[test]
@@ -1828,6 +1874,160 @@ mod tests {
 
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].span, "999-999-20001");
+    }
+
+    /// The parcel layer misses the spelled-out suffix; only the E911 point
+    /// stores the alias. Both spellings must reach the one point.
+    struct SuffixAliasTransport;
+
+    impl Transport for SuffixAliasTransport {
+        fn get_json(&self, url: &str) -> Result<JsonResponse> {
+            let body = if url.starts_with(E911_LAYER) {
+                if url.contains("PRIMARYADDRESS%20%3D%20%271%20TEST%20HL%27") {
+                    json!({
+                        "features": [{
+                            "attributes": {
+                                "SPAN": "999-999-60001",
+                                "PRIMARYADDRESS": "1 TEST HL",
+                                "TOWNNAME": "KILLINGTON"
+                            }
+                        }]
+                    })
+                } else {
+                    json!({"features": []})
+                }
+            } else if url.starts_with(PARCEL_LAYER) && url.contains("SPAN%20%3D%20%27") {
+                json!({
+                    "features": [{
+                        "attributes": {
+                            "SPAN": "999-999-60001",
+                            "TOWN": "KILLINGTON",
+                            "E911ADDR": "1 TEST HL",
+                            "GLYEAR": 2025,
+                            "OWNER1": "SAMPLE OWNER",
+                            "PROPTYPE": "PARCEL"
+                        }
+                    }]
+                })
+            } else {
+                json!({"features": []})
+            };
+            Ok(JsonResponse { status: 200, body })
+        }
+    }
+
+    #[test]
+    fn a_spelled_suffix_resolves_to_the_same_span_as_its_alias() {
+        let full = VcgiClient::online(SuffixAliasTransport)
+            .parcel("1 Test Hill, Killington, VT", Some("KILLINGTON"))
+            .expect("the spelled-out suffix");
+        let short = VcgiClient::online(SuffixAliasTransport)
+            .parcel("1 Test Hl, Killington, VT", Some("KILLINGTON"))
+            .expect("the E911 alias");
+
+        assert_eq!(full.parcel.span, "999-999-60001");
+        assert_eq!(full.parcel.span, short.parcel.span);
+        assert_eq!(full.parcel.address, "1 TEST HL");
+    }
+
+    /// The exact E911 query misses both spellings; the house-number fallback
+    /// must fold the suffix before it compares street tokens.
+    struct HouseAliasTransport;
+
+    impl Transport for HouseAliasTransport {
+        fn get_json(&self, url: &str) -> Result<JsonResponse> {
+            let body = if url.starts_with(E911_LAYER) {
+                if url.contains("LIKE") {
+                    json!({
+                        "features": [{
+                            "attributes": {
+                                "SPAN": "999-999-60002",
+                                "PRIMARYADDRESS": "1 TEST HL",
+                                "TOWNNAME": "KILLINGTON"
+                            }
+                        }]
+                    })
+                } else {
+                    json!({"features": []})
+                }
+            } else if url.starts_with(PARCEL_LAYER) && url.contains("SPAN%20%3D%20%27") {
+                json!({
+                    "features": [{
+                        "attributes": {
+                            "SPAN": "999-999-60002",
+                            "TOWN": "KILLINGTON",
+                            "E911ADDR": "1 TEST HL",
+                            "OWNER1": "SAMPLE OWNER",
+                            "PROPTYPE": "PARCEL"
+                        }
+                    }]
+                })
+            } else {
+                json!({"features": []})
+            };
+            Ok(JsonResponse { status: 200, body })
+        }
+    }
+
+    #[test]
+    fn the_house_number_fallback_matches_the_spelled_suffix() {
+        let report = VcgiClient::online(HouseAliasTransport)
+            .parcel("1 Test Hill, Killington, VT", Some("KILLINGTON"))
+            .expect("the house-number fallback");
+
+        assert_eq!(report.parcel.span, "999-999-60002");
+        assert_eq!(report.parcel.address, "1 TEST HL");
+    }
+
+    /// The server ignores the TOWNNAME clause and returns the same alias
+    /// street in another town. The resolver must refuse it, never fall back
+    /// across the town line.
+    struct CrossTownAliasTransport;
+
+    impl Transport for CrossTownAliasTransport {
+        fn get_json(&self, url: &str) -> Result<JsonResponse> {
+            let body = if url.starts_with(E911_LAYER) {
+                if url.contains("LIKE") {
+                    json!({
+                        "features": [{
+                            "attributes": {
+                                "SPAN": "999-000-60003",
+                                "PRIMARYADDRESS": "1 TEST HL",
+                                "TOWNNAME": "WINOOSKI"
+                            }
+                        }]
+                    })
+                } else {
+                    json!({"features": []})
+                }
+            } else if url.starts_with(PARCEL_LAYER) && url.contains("SPAN%20%3D%20%27") {
+                json!({
+                    "features": [{
+                        "attributes": {
+                            "SPAN": "999-000-60003",
+                            "TOWN": "WINOOSKI",
+                            "E911ADDR": "1 TEST HL",
+                            "PROPTYPE": "PARCEL"
+                        }
+                    }]
+                })
+            } else {
+                json!({"features": []})
+            };
+            Ok(JsonResponse { status: 200, body })
+        }
+    }
+
+    #[test]
+    fn the_house_number_alias_never_falls_back_to_another_town() {
+        let error = VcgiClient::online(CrossTownAliasTransport)
+            .parcel("1 Test Hill, Killington, VT", Some("KILLINGTON"))
+            .expect_err("the Winooski point is not a Killington parcel");
+
+        match error {
+            Error::NoParcelInTown { town, .. } => assert_eq!(town, "KILLINGTON"),
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     struct AmbiguousTransport;

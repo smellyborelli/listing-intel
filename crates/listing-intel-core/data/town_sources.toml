@@ -33,3 +33,24 @@ tax_url = "https://www.montpelier-vt.org/303/Property-Tax-Information"
 tax_label = "City treasurer / assessor"
 permit_portal_url = "https://www.montpelier-vt.org/228/Planning-Community-Development"
 permit_portal_label = "City planning and zoning"
+
+# Brattleboro has no VGSI or RECORDhub tenant: the assessor's cards live on
+# AxisGIS, the clerk records deeds, and planning runs the ZBA. The 2026 As
+# Billed grand list is the value source; the tax page carries the rates.
+# The registry's year (2026) overrides the older GLYEAR the parcel layer
+# carries.
+[[towns]]
+name = "BRATTLEBORO"
+assessor_url = "https://brattleboro.gov/assessors-listers"
+assessor_label = "Town assessor"
+property_cards_url = "https://www.axisgis.com/BrattleboroVT/"
+property_cards_label = "AxisGIS property cards"
+grand_list_url = "https://drive.google.com/file/d/1OwqdHxZ8PyQJfJ5UCFkS-OxWEEy3veHE/view"
+grand_list_label = "2026 As Billed grand list"
+grand_list_year = 2026
+land_records_url = "https://brattleboro.gov/land-records"
+land_records_label = "Town clerk land records"
+tax_url = "https://brattleboro.gov/tax-rates-and-tax-bills"
+tax_label = "Town office"
+permit_portal_url = "https://brattleboro.gov/planning-services"
+permit_portal_label = "Planning and ZBA"
