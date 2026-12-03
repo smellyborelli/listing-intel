@@ -132,9 +132,24 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
                 Some(url) => {
                     let _ = writeln!(out, "- Assessor: [town lister]({url}).");
                 }
-                None => out.push_str("- Assessor: town lister.\n"),
+                None => {
+                    let label = links.assessor_label.as_deref().unwrap_or("town lister");
+                    let _ = writeln!(out, "- Assessor: {label}.");
+                }
             },
         }
+    }
+
+    if let (Some(url), Some(label)) = (&links.property_cards_url, &links.property_cards_label) {
+        let _ = writeln!(out, "- Property cards: [{label}]({url}).");
+    }
+
+    if let (Some(url), Some(label)) = (&links.grand_list_url, &links.grand_list_label) {
+        let _ = writeln!(out, "- Grand list: [{label}]({url}).");
+    }
+
+    if let (Some(url), Some(label)) = (&links.rate_card_url, &links.rate_card_label) {
+        let _ = writeln!(out, "- Tax rate card: [{label}]({url}).");
     }
 
     if !(saved.contains("wwdocs-project") && saved.contains("plans")) {
@@ -173,7 +188,11 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
     if !(saved.contains("zoning") && saved.contains("certificate-of-occupancy"))
         && let Some(url) = links.permit_portal_url.as_deref()
     {
-        let _ = writeln!(out, "- Permits, zoning, CO: [permit portal]({url}).");
+        let label = links
+            .permit_portal_label
+            .as_deref()
+            .unwrap_or("permit portal");
+        let _ = writeln!(out, "- Permits, zoning, CO: [{label}]({url}).");
     }
 
     if !saved.contains("tax-bill") {
@@ -231,7 +250,7 @@ fn section_subject(out: &mut String, data: &ReportData, date: Option<&str>) {
                     let source = format!(
                         "{} grand list {}",
                         title_case_town(&town.town),
-                        town.current.year
+                        data.grand_list_year().unwrap_or(town.current.year)
                     );
                     let town_date = town.current.retrieved_at.as_str();
                     rows.push(sourced_row(
@@ -278,7 +297,10 @@ fn section_subject(out: &mut String, data: &ReportData, date: Option<&str>) {
                     ));
                     rows.push(sourced_row(
                         "Grand list year",
-                        &town.current.year.to_string(),
+                        &data
+                            .grand_list_year()
+                            .unwrap_or(town.current.year)
+                            .to_string(),
                         &source,
                         town_date,
                     ));
@@ -336,14 +358,26 @@ fn section_subject(out: &mut String, data: &ReportData, date: Option<&str>) {
                         "VCGI parcels",
                         date,
                     ));
+                    let grand_list_year = data.grand_list_year();
+                    let year_value = grand_list_year
+                        .map(|year| year.to_string())
+                        .unwrap_or_else(|| "not reported".to_string());
+                    let (year_source, year_date) = if data
+                        .town_sources()
+                        .is_some_and(|s| s.grand_list_year.is_some())
+                    {
+                        (
+                            format!("{} grand list", title_case_town(&parcel.town)),
+                            data.generated_at.as_str(),
+                        )
+                    } else {
+                        ("VCGI parcels".to_string(), date)
+                    };
                     rows.push(sourced_row(
                         "Grand list year",
-                        &parcel
-                            .gl_year
-                            .map(|year| year.to_string())
-                            .unwrap_or_else(|| "not reported".to_string()),
-                        "VCGI parcels",
-                        date,
+                        &year_value,
+                        &year_source,
+                        year_date,
                     ));
                 }
             }
@@ -385,7 +419,7 @@ fn section_town(out: &mut String, data: &ReportData) {
         return;
     };
     out.push_str("## Town assessment and tax\n\n");
-    let rows = town_rows(town, &data.generated_at);
+    let rows = town_rows(town, &data.generated_at, data.grand_list_year());
     table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
     if !town.conflicts.is_empty() {
         out.push_str("Conflicts shown, not resolved:\n\n");
@@ -448,9 +482,16 @@ fn town_text_priority(label: &str) -> u8 {
     }
 }
 
-fn town_rows(town: &crate::town::TownRecord, generated_at: &str) -> Vec<Vec<String>> {
+fn town_rows(
+    town: &crate::town::TownRecord,
+    generated_at: &str,
+    grand_list_year: Option<i32>,
+) -> Vec<Vec<String>> {
     let town_name = title_case_town(&town.town);
-    let current_source = format!("{town_name} grand list {}", town.current.year);
+    let current_source = format!(
+        "{town_name} grand list {}",
+        grand_list_year.unwrap_or(town.current.year)
+    );
     let current_date = town.current.retrieved_at.as_str();
     let prior = town.prior.as_ref();
     let prior_source = prior
@@ -476,7 +517,7 @@ fn town_rows(town: &crate::town::TownRecord, generated_at: &str) -> Vec<Vec<Stri
     vec![
         sourced_row(
             "Grand list year",
-            &town.current.year.to_string(),
+            &grand_list_year.unwrap_or(town.current.year).to_string(),
             &current_source,
             current_date,
         ),
@@ -978,10 +1019,18 @@ fn section_deed(out: &mut String, data: &ReportData) {
         }
         Some(deed) => {
             if deed.coverage_from.is_empty() || deed.coverage_thru.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "Not queried. No RECORDhub deed index is configured for {town}. The town clerk handles land records.\n"
-                );
+                let links = data.parcel_links();
+                match (&links.land_records_url, &links.land_records_label) {
+                    (Some(url), Some(label)) => {
+                        let _ = writeln!(out, "Not queried. Land records: [{label}]({url}).\n");
+                    }
+                    _ => {
+                        let _ = writeln!(
+                            out,
+                            "Not queried. No RECORDhub deed index is configured for {town}. The town clerk handles land records.\n"
+                        );
+                    }
+                }
             } else {
                 let _ = writeln!(
                     out,

@@ -1,9 +1,10 @@
 //! The external links for one parcel.
 //!
 //! A town with a VGSI and RECORDhub tenant keeps those links. A town in the
-//! semistatic registry uses its own assessor, land records, and tax page. An
-//! unregistered town gets the VMCTA land records directory, never a guessed
-//! tenant. The permit portal comes from the town config.
+//! semistatic registry uses its own assessor, property cards, grand list,
+//! rate card, land records, and tax page. An unregistered town gets the VMCTA
+//! land records directory, never a guessed tenant. The permit portal comes
+//! from the town config or the registry.
 
 use crate::sources::ptt::format_span;
 use crate::town::{
@@ -28,6 +29,15 @@ pub struct ParcelLinks {
     pub assessor_url: Option<String>,
     /// The label that belongs to `assessor_url`.
     pub assessor_label: Option<String>,
+    /// The assessor's property cards, when the registry names them.
+    pub property_cards_url: Option<String>,
+    pub property_cards_label: Option<String>,
+    /// The town's published grand list.
+    pub grand_list_url: Option<String>,
+    pub grand_list_label: Option<String>,
+    /// The town's tax rate card.
+    pub rate_card_url: Option<String>,
+    pub rate_card_label: Option<String>,
     /// The land records search for this town.
     pub land_records_url: Option<String>,
     /// The label that belongs to `land_records_url`.
@@ -36,6 +46,8 @@ pub struct ParcelLinks {
     pub tax_url: Option<String>,
     /// The label that belongs to `tax_url`.
     pub tax_label: Option<String>,
+    /// The label that belongs to `permit_portal_url`.
+    pub permit_portal_label: Option<String>,
 }
 
 impl ParcelLinks {
@@ -75,6 +87,18 @@ impl ParcelLinks {
         } else {
             (None, None)
         };
+        let (property_cards_url, property_cards_label) = sources
+            .as_ref()
+            .map(|sources| source_link(&sources.property_cards_url, &sources.property_cards_label))
+            .unwrap_or((None, None));
+        let (grand_list_url, grand_list_label) = sources
+            .as_ref()
+            .map(|sources| source_link(&sources.grand_list_url, &sources.grand_list_label))
+            .unwrap_or((None, None));
+        let (rate_card_url, rate_card_label) = sources
+            .as_ref()
+            .map(|sources| source_link(&sources.rate_card_url, &sources.rate_card_label))
+            .unwrap_or((None, None));
         // The adapter registry carries the portal for a town the live adapter
         // serves; the semistatic registry carries it for every other town.
         let permit_portal_url = config
@@ -86,6 +110,15 @@ impl ParcelLinks {
                     .map(|sources| sources.permit_portal_url.trim().to_string())
                     .filter(|url| !url.is_empty())
             });
+        let permit_portal_label = permit_portal_url
+            .as_ref()
+            .map(|_| match &sources {
+                Some(sources) if !sources.permit_portal_url.trim().is_empty() => {
+                    sources.permit_portal_label.trim().to_string()
+                }
+                _ => "permit portal".to_string(),
+            })
+            .filter(|label| !label.is_empty());
 
         Self {
             span: formatted.clone(),
@@ -100,10 +133,17 @@ impl ParcelLinks {
             town_office_url: config.map(|config| config.tax_url),
             assessor_url,
             assessor_label,
+            property_cards_url,
+            property_cards_label,
+            grand_list_url,
+            grand_list_label,
+            rate_card_url,
+            rate_card_label,
             land_records_url,
             land_records_label,
             tax_url,
             tax_label,
+            permit_portal_label,
         }
     }
 }
@@ -202,6 +242,53 @@ mod tests {
         assert!(links.vgsi_url.is_none());
         assert!(links.vgsi_form.is_none());
         assert!(links.deed_url.is_none());
+        assert!(links.property_cards_url.is_none());
+        assert!(links.grand_list_url.is_none());
+        assert!(links.rate_card_url.is_none());
+    }
+
+    #[test]
+    fn montpelier_links_use_the_city_records_not_vgsi() {
+        let links = ParcelLinks::for_town("Montpelier", "999-999-10004", None);
+
+        assert_eq!(
+            links.assessor_url.as_deref(),
+            Some("https://www.montpelier-vt.org/149/Assessor")
+        );
+        assert_eq!(links.assessor_label.as_deref(), Some("City assessor"));
+        assert_eq!(
+            links.property_cards_url.as_deref(),
+            Some("http://montpeliervt.patriotproperties.com/default.asp")
+        );
+        assert_eq!(
+            links.grand_list_url.as_deref(),
+            Some("https://www.montpelier-vt.org/DocumentCenter/View/12867")
+        );
+        assert_eq!(
+            links.rate_card_url.as_deref(),
+            Some("https://www.montpelier-vt.org/DocumentCenter/View/12904")
+        );
+        assert_eq!(
+            links.land_records_url.as_deref(),
+            Some("https://www.montpelier-vt.org/162/City-Clerk")
+        );
+        assert_eq!(
+            links.tax_url.as_deref(),
+            Some("https://www.montpelier-vt.org/303/Property-Tax-Information")
+        );
+        assert_eq!(
+            links.permit_portal_url.as_deref(),
+            Some("https://www.montpelier-vt.org/228/Planning-Community-Development")
+        );
+        assert_eq!(
+            links.permit_portal_label.as_deref(),
+            Some("City planning and zoning")
+        );
+        assert!(links.vgsi_url.is_none());
+        assert!(links.vgsi_form.is_none());
+        assert!(links.deed_url.is_none());
+        assert!(links.listers_url.is_none());
+        assert_ne!(links.assessor_label.as_deref(), Some("town lister"));
     }
 
     #[test]

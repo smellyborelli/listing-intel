@@ -2433,6 +2433,76 @@ mod tests {
     }
 
     #[test]
+    fn montpelier_assessor_rows_follow_the_registry_and_never_say_vgsi() {
+        let dir = temp_dir("montpelier-slots");
+        let assessor = dir.join("assessor.pdf");
+        fs::write(&assessor, b"%PDF assessor").unwrap();
+        let links = ParcelLinks::for_town("MONTPELIER", "999-999-10004", None);
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                assessor_pdf: Some(assessor),
+                no_ocr: true,
+                ..RecordSources::default()
+            },
+            &context(links.clone(), 0),
+        )
+        .expect("prepare records");
+
+        let assessor_row = prepared
+            .report
+            .rows
+            .iter()
+            .find(|row| {
+                row.category == RecordCategory::Assessor && row.status == RecordStatus::Present
+            })
+            .expect("assessor row");
+        assert_eq!(assessor_row.source, "City assessor");
+        assert_eq!(
+            assessor_row.url,
+            "https://www.montpelier-vt.org/149/Assessor"
+        );
+
+        let manifest = prepared.report.manifest_csv_string().expect("manifest");
+        assert!(manifest.contains(
+            "assessor,assessor-card,records/assessor/assessor-card.pdf,City assessor,https://www.montpelier-vt.org/149/Assessor,"
+        ));
+        assert!(!manifest.contains("VGSI"));
+        assert!(!manifest.contains("town lister"));
+
+        let empty = dir.join("empty-pack");
+        let missing = prepare_records(
+            &empty,
+            &RecordSources {
+                no_ocr: true,
+                ..RecordSources::default()
+            },
+            &context(links, 0),
+        )
+        .expect("prepare records");
+        let missing_assessor = missing
+            .report
+            .rows
+            .iter()
+            .find(|row| {
+                row.category == RecordCategory::Assessor && row.status == RecordStatus::Missing
+            })
+            .expect("missing assessor row");
+        assert_eq!(missing_assessor.source, "City assessor");
+        assert_eq!(
+            missing_assessor.url,
+            "https://www.montpelier-vt.org/149/Assessor"
+        );
+        let manifest = missing.report.manifest_csv_string().expect("manifest");
+        assert!(!manifest.contains("VGSI"));
+        assert!(!manifest.contains("town lister"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn missing_rows_cover_town_site_and_construction() {
         let dir = temp_dir("missing-slots");
         let out = dir.join("pack");

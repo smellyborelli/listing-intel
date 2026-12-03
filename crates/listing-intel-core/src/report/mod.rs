@@ -39,6 +39,7 @@ use crate::rentals::RentalsReport;
 use crate::sources::fema::FloodReport;
 use crate::sources::vcgi::{COUNTIES_URL, PARCEL_LAYER, TRANSFER_LAYER};
 use crate::town::TownRecord;
+use crate::town::TownSources;
 use crate::town::assessor::AssessorCard;
 use crate::town::deed::DeedReport;
 use crate::town::permits::PermitReport;
@@ -95,6 +96,10 @@ pub struct ReportPaths {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReportData {
     pub address: String,
+    /// The town the run was for, when the parcel lookup did not resolve one.
+    /// The registry links and grand list year fall back to it.
+    #[serde(default)]
+    pub town_name: Option<String>,
     pub generated_at: String,
     pub zip: Option<String>,
     pub parcel: Option<Parcel>,
@@ -170,6 +175,24 @@ pub struct ReportData {
     /// The name shown as the source for the town-record facts.
     #[serde(default = "default_town_record_label")]
     pub town_record_label: String,
+    /// The page each town-record fact came from when the facts are split across
+    /// documents. An empty value falls back to `town_record_url`; the label
+    /// falls back to `town_record_label`.
+    #[serde(default)]
+    pub tax_source_url: Option<String>,
+    #[serde(default)]
+    pub tax_source_label: Option<String>,
+    #[serde(default)]
+    pub sale_source_url: Option<String>,
+    #[serde(default)]
+    pub sale_source_label: Option<String>,
+    #[serde(default)]
+    pub deed_source_url: Option<String>,
+    #[serde(default)]
+    pub deed_source_label: Option<String>,
+    /// True when the annual tax is the caller's estimate, not the bill.
+    #[serde(default)]
+    pub tax_estimated: bool,
     /// The current deed, when the caller read it from the town record. It is
     /// separate from the last-sale deed above: a deed can record a transfer
     /// the transfer layer never indexed.
@@ -251,13 +274,24 @@ impl ReportData {
                     ));
                 }
             }
-            if let Some(year) = parcel.gl_year {
-                rows.push(SourceRow::new(
-                    source,
-                    format!("Grand list year {year}"),
-                    PARCEL_LAYER,
-                    date.clone(),
-                ));
+            if let Some(year) = self.grand_list_year() {
+                let registry = self
+                    .town_sources()
+                    .filter(|sources| sources.grand_list_year == Some(year));
+                match registry {
+                    Some(sources) => rows.push(SourceRow::new(
+                        format!("{} grand list", title_case_town(&parcel.town)),
+                        format!("Grand list year {year}"),
+                        sources.grand_list_url.trim().to_string(),
+                        generated_at.clone(),
+                    )),
+                    None => rows.push(SourceRow::new(
+                        source,
+                        format!("Grand list year {year}"),
+                        PARCEL_LAYER,
+                        date.clone(),
+                    )),
+                }
             }
         }
 
@@ -321,11 +355,9 @@ impl ReportData {
             ));
         }
 
-        // One row carries the three facts the caller read from the town
-        // record. It is present only when a page was named.
-        if let Some(row) = self.town_record_source_row() {
-            rows.push(row);
-        }
+        // One row per document the caller named for the tax, last sale, and
+        // current deed. Facts that share a page share a row.
+        rows.extend(self.town_record_source_rows());
 
         // One row carries the listing facts. It is present only when the
         // listing page URL was named, so the MLS id and specs stay traceable.
@@ -683,6 +715,7 @@ impl ReportData {
             .as_ref()
             .map(|parcel| parcel.town.as_str())
             .or_else(|| self.town.as_ref().map(|town| town.town.as_str()))
+            .or(self.town_name.as_deref())
             .unwrap_or_default();
         let span = self
             .parcel
@@ -696,6 +729,32 @@ impl ReportData {
                 .map(|(book, page)| format!("{book}/{page}"))
         });
         ParcelLinks::for_town(town, span, book_page.as_deref())
+    }
+
+    /// The town record registry entry for this parcel's town, when one exists.
+    pub fn town_sources(&self) -> Option<TownSources> {
+        let town = self
+            .parcel
+            .as_ref()
+            .map(|parcel| parcel.town.as_str())
+            .or_else(|| self.town.as_ref().map(|town| town.town.as_str()))
+            .or(self.town_name.as_deref())?;
+        crate::town::town_sources(town)
+    }
+
+    /// The grand list year the pack states: the town's published year comes
+    /// first, then the live grand list, then the VCGI parcel year.
+    pub fn grand_list_year(&self) -> Option<i32> {
+        if let Some(year) = self
+            .town_sources()
+            .and_then(|sources| sources.grand_list_year)
+        {
+            return Some(year);
+        }
+        if let Some(year) = self.town.as_ref().map(|town| town.current.year) {
+            return Some(year);
+        }
+        self.parcel.as_ref().and_then(|parcel| parcel.gl_year)
     }
 
     /// Render `records/manifest.csv`. A data set with no staging writes the
@@ -741,21 +800,30 @@ impl ReportData {
         String::from_utf8(bytes).map_err(|error| Error::BadInput(error.to_string()))
     }
 
-    /// The `sources.csv` row for a town record the caller supplied.
+    /// The `sources.csv` rows for the town-record facts the caller supplied.
     ///
-    /// One row covers the three facts the deal sheet takes from that page: the
-    /// annual tax, the last sale, and the current deed. It exists only when a
-    /// URL was given and at least one of those facts is known.
-    pub fn town_record_source_row(&self) -> Option<SourceRow> {
-        let url = town_record_page(self)?;
+    /// One row per non-empty distinct page: the annual tax, the last sale, and
+    /// the current deed each name the page they came from, and facts that share
+    /// a page share a row. A fact with no page of its own falls back to
+    /// `town_record_url`, and no URL appears twice.
+    pub fn town_record_source_rows(&self) -> Vec<SourceRow> {
         let facts = self.records_facts.as_ref();
-        let mut parts = Vec::new();
+        let town_page = town_record_page(self);
+        let town_label = self.town_record_label.trim();
+        let mut pieces = Vec::new();
+
         if let Some(tax) = self
             .requested_tax
             .or_else(|| facts.and_then(|facts| facts.tax))
+            && let Some(piece) = source_piece(
+                format!("Tax {}", money_float(Some(tax))),
+                fact_page(self.tax_source_url.as_deref(), town_page),
+                fact_label(self.tax_source_label.as_deref(), town_label),
+            )
         {
-            parts.push(format!("Tax {}", money_float(Some(tax))));
+            pieces.push(piece);
         }
+
         let sale_date = self
             .requested_last_sale_date
             .as_deref()
@@ -765,14 +833,22 @@ impl ReportData {
         let sale_price = self
             .requested_last_sale_price
             .or_else(|| facts.and_then(|facts| facts.last_sale_price));
-        match (sale_date, sale_price) {
-            (Some(date), Some(price)) => {
-                parts.push(format!("last sale {date} ${}", money(price)));
-            }
-            (Some(date), None) => parts.push(format!("last sale {date}")),
-            (None, Some(price)) => parts.push(format!("last sale ${}", money(price))),
-            (None, None) => {}
+        let sale_figure = match (sale_date, sale_price) {
+            (Some(date), Some(price)) => Some(format!("last sale {date} ${}", money(price))),
+            (Some(date), None) => Some(format!("last sale {date}")),
+            (None, Some(price)) => Some(format!("last sale ${}", money(price))),
+            (None, None) => None,
+        };
+        if let Some(figure) = sale_figure
+            && let Some(piece) = source_piece(
+                figure,
+                fact_page(self.sale_source_url.as_deref(), town_page),
+                fact_label(self.sale_source_label.as_deref(), town_label),
+            )
+        {
+            pieces.push(piece);
         }
+
         let date = self
             .requested_deed_date
             .as_deref()
@@ -798,18 +874,34 @@ impl ReportData {
             (None, None, Some(page)) => Some(format!("page {page}")),
             (None, None, None) => None,
         };
-        if let Some(deed) = deed {
-            parts.push(format!("current deed {deed}"));
+        if let Some(deed) = deed
+            && let Some(piece) = source_piece(
+                format!("current deed {deed}"),
+                fact_page(self.deed_source_url.as_deref(), town_page),
+                fact_label(self.deed_source_label.as_deref(), town_label),
+            )
+        {
+            pieces.push(piece);
         }
-        if parts.is_empty() {
-            return None;
+
+        let mut rows: Vec<SourceRow> = Vec::new();
+        for piece in pieces {
+            match rows.iter_mut().find(|row| row.url == piece.url) {
+                Some(row) => {
+                    if !row.figure.is_empty() && !piece.figure.is_empty() {
+                        row.figure.push_str("; ");
+                    }
+                    row.figure.push_str(&piece.figure);
+                }
+                None => rows.push(SourceRow::new(
+                    piece.label,
+                    piece.figure,
+                    piece.url,
+                    self.generated_at.clone(),
+                )),
+            }
         }
-        Some(SourceRow::new(
-            town_record_source(self, "town record"),
-            parts.join("; "),
-            url,
-            self.generated_at.clone(),
-        ))
+        rows
     }
 
     /// The `sources.csv` row for a listing page the caller supplied.
@@ -1053,7 +1145,27 @@ pub(crate) fn town_record_sale_line(data: &ReportData) -> Option<String> {
         (None, Some(page)) => parts.push(format!("deed page {page}")),
         (None, None) => {}
     }
-    Some(format!("Town record: {}.", parts.join(", ")))
+    let label = data
+        .sale_source_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| data.town_record_label.trim());
+    let label = if label.is_empty() {
+        "Town record".to_string()
+    } else {
+        capitalize_first(label)
+    };
+    Some(format!("{label}: {}.", parts.join(", ")))
+}
+
+/// `town record` becomes `Town record`; the rest of the name keeps its case.
+fn capitalize_first(value: &str) -> String {
+    let mut characters = value.chars();
+    match characters.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), characters.as_str()),
+        None => String::new(),
+    }
 }
 
 /// The human source names behind the points and gaps, joined for prose.
@@ -1185,16 +1297,64 @@ fn listing_figure(data: &ReportData) -> String {
     sections.join("; ")
 }
 
-/// The source label for a fact the caller read from the town record. It is the
-/// caller's label when a page was named, and `fallback` otherwise.
-fn town_record_source<'a>(data: &'a ReportData, fallback: &'a str) -> &'a str {
-    if town_record_page(data).is_some() {
-        let label = data.town_record_label.trim();
-        if !label.is_empty() {
-            return label;
-        }
+/// A fact's page and the name of the document that carries it, before facts
+/// that share a page are folded into one `sources.csv` row.
+struct SourcePiece {
+    url: String,
+    label: String,
+    figure: String,
+}
+
+/// A source piece, or nothing when the fact has no page to cite.
+fn source_piece(figure: String, url: Option<&str>, label: &str) -> Option<SourcePiece> {
+    let url = url.map(str::trim).filter(|url| !url.is_empty())?;
+    let label = label.trim();
+    Some(SourcePiece {
+        url: url.to_string(),
+        label: if label.is_empty() {
+            "town record".to_string()
+        } else {
+            label.to_string()
+        },
+        figure,
+    })
+}
+
+/// The page for one town-record fact: its own page when the caller named one,
+/// otherwise the town record page.
+fn fact_page<'a>(explicit: Option<&'a str>, town_page: Option<&'a str>) -> Option<&'a str> {
+    explicit
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .or(town_page)
+}
+
+/// The name for one town-record fact: its own name when the caller named one,
+/// otherwise the town record name.
+fn fact_label<'a>(explicit: Option<&'a str>, town_label: &'a str) -> &'a str {
+    if let Some(label) = explicit.map(str::trim).filter(|label| !label.is_empty()) {
+        return label;
     }
-    fallback
+    town_label.trim()
+}
+
+/// The source label for a deal-sheet fact. A fact with a page uses its own
+/// label when the caller named one, otherwise the town-record label; a fact
+/// with no page is `fallback`.
+fn deal_source<'a>(
+    data: &'a ReportData,
+    label: Option<&'a str>,
+    url: Option<&'a str>,
+    fallback: &'a str,
+) -> &'a str {
+    if let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) {
+        return label;
+    }
+    if fact_page(url, town_record_page(data)).is_some() {
+        fact_label(None, data.town_record_label.trim())
+    } else {
+        fallback
+    }
 }
 
 /// The deal-sheet rows as `[item, value, source]`. A row whose value is not
@@ -1540,14 +1700,17 @@ fn deal_assessed_label(value: &str) -> &'static str {
 
 /// The tax row promises a class, a rate, and a prior bill. The full label is
 /// honest only when the town record or the saved text supplies that structure;
-/// a single manual figure is just the annual tax.
+/// a single manual figure is just the annual tax. An estimated figure says so
+/// in the label, because it is not a bill.
 fn deal_tax_label(data: &ReportData) -> &'static str {
     let structured = data.town.is_some()
         || data.records_facts.as_ref().is_some_and(|facts| {
             facts.tax.is_some()
                 && (facts.tax_rate.is_some() || facts.tax_rate_nonresident.is_some())
         });
-    if structured {
+    if data.tax_estimated {
+        "Estimated annual tax"
+    } else if structured {
         "Annual tax: class estimate, rate, prior tax"
     } else {
         "Annual tax"
@@ -1558,14 +1721,26 @@ fn deal_tax(data: &ReportData) -> (String, String) {
     if data.town.is_none() {
         return deal_tax_fallback(data);
     }
-    (live_deal_tax(data), "town grand list".to_string())
+    let source = deal_source(
+        data,
+        data.tax_source_label.as_deref(),
+        data.tax_source_url.as_deref(),
+        "town grand list",
+    );
+    (live_deal_tax(data), source.to_string())
 }
 
 fn deal_tax_fallback(data: &ReportData) -> (String, String) {
     if let Some(tax) = data.requested_tax {
         return (
             money_float(Some(tax)),
-            town_record_source(data, "requested").to_string(),
+            deal_source(
+                data,
+                data.tax_source_label.as_deref(),
+                data.tax_source_url.as_deref(),
+                "requested",
+            )
+            .to_string(),
         );
     }
     let Some(facts) = &data.records_facts else {
@@ -1574,7 +1749,13 @@ fn deal_tax_fallback(data: &ReportData) -> (String, String) {
     let Some(tax) = facts.tax else {
         return (NOT_IN_PACK.to_string(), String::new());
     };
-    let source = town_record_source(data, facts.tax_source()).to_string();
+    let source = deal_source(
+        data,
+        data.tax_source_label.as_deref(),
+        data.tax_source_url.as_deref(),
+        facts.tax_source(),
+    )
+    .to_string();
     let fy = facts
         .tax_fy
         .map(|fy| format!("FY{fy} "))
@@ -1721,17 +1902,37 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     if let Some(date) = date {
         parts.push(date.to_string());
         if data.requested_last_sale_date.is_some() {
-            sources.push(town_record_source(data, "requested"));
+            sources.push(deal_source(
+                data,
+                data.sale_source_label.as_deref(),
+                data.sale_source_url.as_deref(),
+                "requested",
+            ));
         } else if let Some(records) = records {
-            sources.push(town_record_source(data, records.last_sale_source()));
+            sources.push(deal_source(
+                data,
+                data.sale_source_label.as_deref(),
+                data.sale_source_url.as_deref(),
+                records.last_sale_source(),
+            ));
         }
     }
     if let Some(price) = price {
         parts.push(format!("${}", money(price)));
         if data.requested_last_sale_price.is_some() {
-            sources.push(town_record_source(data, "requested"));
+            sources.push(deal_source(
+                data,
+                data.sale_source_label.as_deref(),
+                data.sale_source_url.as_deref(),
+                "requested",
+            ));
         } else if let Some(records) = records {
-            sources.push(town_record_source(data, records.last_sale_source()));
+            sources.push(deal_source(
+                data,
+                data.sale_source_label.as_deref(),
+                data.sale_source_url.as_deref(),
+                records.last_sale_source(),
+            ));
         }
     }
     let deed = match (book, page) {
@@ -1743,9 +1944,19 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     if let Some(deed) = deed {
         parts.push(deed);
         if data.requested_book.is_some() || data.requested_page.is_some() {
-            sources.push(town_record_source(data, "requested"));
+            sources.push(deal_source(
+                data,
+                data.sale_source_label.as_deref(),
+                data.sale_source_url.as_deref(),
+                "requested",
+            ));
         } else if let Some(records) = records {
-            sources.push(town_record_source(data, records.last_sale_source()));
+            sources.push(deal_source(
+                data,
+                data.sale_source_label.as_deref(),
+                data.sale_source_url.as_deref(),
+                records.last_sale_source(),
+            ));
         }
     }
     if parts.is_empty() {
@@ -1788,7 +1999,13 @@ fn deal_current_deed(data: &ReportData) -> (String, String) {
     } else {
         (
             parts.join("; "),
-            town_record_source(data, "requested").to_string(),
+            deal_source(
+                data,
+                data.deed_source_label.as_deref(),
+                data.deed_source_url.as_deref(),
+                "requested",
+            )
+            .to_string(),
         )
     }
 }
@@ -2431,6 +2648,7 @@ mod tests {
     fn data() -> ReportData {
         ReportData {
             address: "1 Test Road, Killington, VT 05751".to_string(),
+            town_name: None,
             generated_at: "2026-11-30".to_string(),
             zip: Some("00001".to_string()),
             parcel: Some(parcel()),
@@ -2475,6 +2693,13 @@ mod tests {
             requested_tax: None,
             town_record_url: None,
             town_record_label: "town record".to_string(),
+            tax_source_url: None,
+            tax_source_label: None,
+            sale_source_url: None,
+            sale_source_label: None,
+            deed_source_url: None,
+            deed_source_label: None,
+            tax_estimated: false,
             requested_deed_date: None,
             requested_deed_book: None,
             requested_deed_page: None,
@@ -3622,7 +3847,9 @@ mod tests {
         let mut data = town_record_data();
         data.town_record_label = "City assessor record".to_string();
 
-        let row = data.town_record_source_row().expect("town record row");
+        let rows = data.town_record_source_rows();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
         assert_eq!(row.source, "City assessor record");
         assert_eq!(
             row.figure,
@@ -3652,7 +3879,7 @@ mod tests {
         assert_eq!(&record[3], "2026-11-30");
 
         data.town_record_url = None;
-        assert!(data.town_record_source_row().is_none());
+        assert!(data.town_record_source_rows().is_empty());
         assert!(
             !data
                 .sources_csv_string()
@@ -3666,7 +3893,221 @@ mod tests {
         let mut data = town_record_data();
         data.town_record_url = Some("   ".to_string());
 
-        assert!(data.town_record_source_row().is_none());
+        assert!(data.town_record_source_rows().is_empty());
+    }
+
+    #[test]
+    fn each_fact_uses_its_own_page_and_label_in_the_deal_sheet() {
+        let mut data = town_record_data();
+        data.tax_source_label = Some("City rate card".to_string());
+        data.tax_source_url = Some("https://example.test/rate-card".to_string());
+        data.sale_source_label = Some("City sales report".to_string());
+        data.sale_source_url = Some("https://example.test/sales".to_string());
+        data.deed_source_label = Some("VCGI transfers".to_string());
+        data.deed_source_url = Some("https://example.test/transfers".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let source = |prefix: &str| {
+            rows.iter()
+                .find(|row| row[0].starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix} row"))[2]
+                .clone()
+        };
+
+        assert_eq!(source("Annual tax"), "City rate card");
+        assert_eq!(source("Last sale"), "City sales report");
+        assert_eq!(source("Current deed"), "VCGI transfers");
+    }
+
+    #[test]
+    fn an_unset_per_fact_source_falls_back_to_the_town_record_label() {
+        let mut data = town_record_data();
+        data.tax_source_label = Some("City rate card".to_string());
+        data.tax_source_url = Some("https://example.test/rate-card".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let source = |prefix: &str| {
+            rows.iter()
+                .find(|row| row[0].starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix} row"))[2]
+                .clone()
+        };
+
+        assert_eq!(source("Annual tax"), "City rate card");
+        assert_eq!(source("Last sale"), "town record");
+        assert_eq!(source("Current deed"), "town record");
+    }
+
+    #[test]
+    fn distinct_source_urls_earn_one_sources_row_each() {
+        let mut data = town_record_data();
+        data.tax_source_label = Some("City rate card".to_string());
+        data.tax_source_url = Some("https://example.test/rate-card".to_string());
+        data.sale_source_label = Some("City sales report".to_string());
+        data.sale_source_url = Some("https://example.test/sales".to_string());
+        data.deed_source_label = Some("VCGI transfers".to_string());
+        data.deed_source_url = Some("https://example.test/transfers".to_string());
+
+        let rows = data.town_record_source_rows();
+        assert_eq!(rows.len(), 3);
+
+        let row_for = |label: &str| {
+            rows.iter()
+                .find(|row| row.source == label)
+                .unwrap_or_else(|| panic!("missing {label} row"))
+        };
+        assert_eq!(row_for("City rate card").figure, "Tax $8,188");
+        assert_eq!(
+            row_for("City rate card").url,
+            "https://example.test/rate-card"
+        );
+        assert_eq!(
+            row_for("City sales report").figure,
+            "last sale 2012-07-02 $295,000"
+        );
+        assert_eq!(
+            row_for("City sales report").url,
+            "https://example.test/sales"
+        );
+        assert_eq!(
+            row_for("VCGI transfers").figure,
+            "current deed 2012-07-02 1180/272"
+        );
+        assert_eq!(
+            row_for("VCGI transfers").url,
+            "https://example.test/transfers"
+        );
+
+        let urls: Vec<&str> = rows.iter().map(|row| row.url.as_str()).collect();
+        let unique: std::collections::BTreeSet<&str> = urls.iter().copied().collect();
+        assert_eq!(unique.len(), urls.len(), "a URL appears twice");
+    }
+
+    #[test]
+    fn facts_that_share_a_page_share_one_sources_row() {
+        let mut data = town_record_data();
+        data.tax_source_label = Some("City rate card".to_string());
+        data.tax_source_url = Some("https://example.test/rate-card".to_string());
+        data.sale_source_label = Some("City sales report".to_string());
+        data.sale_source_url = Some("https://example.test/rate-card".to_string());
+
+        let rows = data.town_record_source_rows();
+        assert_eq!(rows.len(), 2);
+        let shared = rows
+            .iter()
+            .find(|row| row.url == "https://example.test/rate-card")
+            .expect("shared row");
+        assert_eq!(shared.figure, "Tax $8,188; last sale 2012-07-02 $295,000");
+    }
+
+    #[test]
+    fn an_estimated_tax_row_says_estimated() {
+        let mut data = data();
+        data.parcel = None;
+        data.town = None;
+        data.assessor = None;
+        data.records_facts = None;
+        data.requested_tax = Some(8_188.0);
+
+        let rows = deal_sheet_rows(&data);
+        let tax = rows
+            .iter()
+            .find(|row| row[0].starts_with("Annual tax"))
+            .expect("tax row");
+        assert_eq!(tax[0], "Annual tax");
+
+        data.tax_estimated = true;
+        let rows = deal_sheet_rows(&data);
+        let tax = rows
+            .iter()
+            .find(|row| row[0].starts_with("Estimated annual tax"))
+            .expect("estimated tax row");
+        assert_eq!(tax[0], "Estimated annual tax");
+        assert_eq!(tax[1], "$8,188");
+    }
+
+    #[test]
+    fn an_estimated_structured_tax_keeps_the_exact_estimated_label() {
+        let mut data = data();
+        data.records_facts = Some(records_facts());
+        data.tax_estimated = true;
+
+        assert_eq!(deal_tax_label(&data), "Estimated annual tax");
+    }
+
+    #[test]
+    fn the_registry_grand_list_year_overrides_the_vcgi_year() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+        data.parcel.as_mut().unwrap().gl_year = Some(2025);
+
+        assert_eq!(data.grand_list_year(), Some(2026));
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+        assert!(
+            markdown.contains("| Grand list year | 2026 |"),
+            "markdown misses 2026: {markdown}"
+        );
+        assert!(
+            html.contains("<td>Grand list year</td><td>2026</td>"),
+            "html misses 2026"
+        );
+
+        let row = data
+            .source_rows()
+            .into_iter()
+            .find(|row| row.figure == "Grand list year 2026")
+            .expect("grand list year source row");
+        assert_eq!(
+            row.url,
+            "https://www.montpelier-vt.org/DocumentCenter/View/12867"
+        );
+        assert_eq!(row.source, "Montpelier grand list");
+    }
+
+    #[test]
+    fn the_records_blip_names_every_montpelier_record_link() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+        data.records = Some(RecordsReport {
+            rows: Vec::new(),
+            missing: vec![MissingRecord {
+                category: RecordCategory::Assessor,
+                record: "assessor-card".to_string(),
+                display: "Assessor card".to_string(),
+                instruction: "save as records/assessor/assessor-card.pdf".to_string(),
+            }],
+            plans_dir_supplied: false,
+        });
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        for url in [
+            "https://www.montpelier-vt.org/149/Assessor",
+            "http://montpeliervt.patriotproperties.com/default.asp",
+            "https://www.montpelier-vt.org/DocumentCenter/View/12867",
+            "https://www.montpelier-vt.org/DocumentCenter/View/12904",
+            "https://www.montpelier-vt.org/162/City-Clerk",
+            "https://www.montpelier-vt.org/303/Property-Tax-Information",
+            "https://www.montpelier-vt.org/228/Planning-Community-Development",
+        ] {
+            assert!(markdown.contains(url), "markdown misses {url}");
+            assert!(html.contains(url), "html misses {url}");
+        }
+        assert!(markdown.contains("- Assessor: [City assessor]("));
+        assert!(markdown.contains("- Property cards: [City property cards]("));
+        assert!(markdown.contains("- Grand list: [2026 grand list]("));
+        assert!(markdown.contains("- Tax rate card: [2026 tax rate card]("));
+        assert!(markdown.contains("- Permits, zoning, CO: [City planning and zoning]("));
+        assert!(
+            !markdown.contains("town lister"),
+            "markdown still says town lister"
+        );
+        assert!(!html.contains("town lister"), "html still says town lister");
+        assert!(!markdown.contains("VGSI"), "markdown still says VGSI");
+        assert!(!html.contains("VGSI"), "html still says VGSI");
     }
 
     #[test]

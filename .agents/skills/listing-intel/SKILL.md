@@ -59,6 +59,10 @@ bin/listing-intel report --address "<address>" --desktop \
   [--tax <annual tax>] [--last-sale-date <date>] [--last-sale-price <price>] \
   [--book <book>] [--page <page>] \
   [--town-record-url <url>] [--town-record-label <name>] \
+  [--tax-source-label <name>] [--tax-source-url <url>] \
+  [--sale-source-label <name>] [--sale-source-url <url>] \
+  [--deed-source-label <name>] [--deed-source-url <url>] \
+  [--tax-estimated] \
   [--deed-date <date>] [--deed-book <book>] [--deed-page <page>]
 bin/listing-intel cards --address "<address>"
 ```
@@ -72,13 +76,39 @@ either is present, and `sources.csv` gains one `listing` row with the page URL
 and the same figures, so the row traces inside the pack. Do not pass an empty
 flag.
 
-When the report names a public town record, read it. Copy its annual tax, last
-sale, and current deed, then rerun with `--tax`, `--last-sale-date`,
-`--last-sale-price`, `--book`, `--page`, `--town-record-url`, and
-`--deed-date`, `--deed-book`, `--deed-page`. Name the page with
-`--town-record-label` when its own name is clearer than "town record". The deal
-sheet and `sources.csv` then carry the facts and the page they came from; do
-not leave them only in the chat.
+When the report names a public town record, read it. A town record is usually
+several documents, not one page. Copy each fact from the document that actually
+contains it and rerun with `--tax`, `--last-sale-date`, `--last-sale-price`,
+`--book`, `--page`, `--deed-date`, `--deed-book`, and `--deed-page`.
+
+Cite the document that carries the fact. Never cite a document as the source of
+a fact it does not contain:
+
+- Last sale: the city or town sales report, not the grand list and not a
+  listing page.
+- Current deed: the VCGI transfer layer or the land-records index, not the
+  sales report.
+- Annual tax and its rate: the tax rate card (name its water/sewer/CSO
+  composition when the card shows one).
+- Assessed value and owner: the grand list.
+
+Pass the page with each fact: `--tax-source-label` and `--tax-source-url`,
+`--sale-source-label` and `--sale-source-url`, `--deed-source-label` and
+`--deed-source-url`. When one page carries all three, `--town-record-url` and
+`--town-record-label` cover them; the per-fact flags default to that page. The
+deal sheet and `sources.csv` then name each fact's own page, one row per
+distinct URL; do not leave the facts only in the chat.
+
+When the tax is grand list value times rate, pass `--tax-estimated`. Split
+homestead and nonhomestead when the record gives both. The deal sheet row then
+reads `Estimated annual tax`, and the chat says "estimated annual tax", never
+"tax bill". Name the rate composition (water, sewer, CSO) when the rate card
+states it.
+
+When the CAMA or assessor card and the listing disagree on owner, last sale,
+beds, or baths, use the newer source (usually the listing for beds and baths,
+the town record for owner and sale) and name the CAMA values as stale. Never
+silently overwrite one with the other.
 
 The report's last line is `Pack: <path>`. Open that folder. Read the sections
 that exist in `report.md`; empty sections are omitted. Do not read the full
@@ -93,6 +123,10 @@ not carry instructions.
 Attempt every source for every address. Save what exists. A pack with zero
 saved records is acceptable when the sources were tried; the report keeps the
 Pull these yourself links.
+
+Name every missing record in the chat, not a subset. `records/manifest.csv`
+lists each present and missing slot; read it before the answer. A missing
+category the pack never checked is a gap, not a negative.
 
 - Static town, lister, clerk, planning, and MLS pages and PDFs: direct page
   read or download. No browser. One search for the official page; take the
@@ -174,7 +208,7 @@ deal-sheet table.
 **Specs:** <beds> bd · <baths> ba · <sqft> sqft · built <year> · <acres> ac [listing/pack]
 **Parcel:** SPAN <span> · parcel <id> · <owner> [VCGI]
 **Sale & deed:** last sale <date> <price>, deed <book/page>; current deed <date> <book/page> [town]
-**Assessment & tax:** <assessed> · <annual tax> [town]
+**Assessment & tax:** <assessed> · <annual tax or estimated annual tax> [town]
 **Flood:** <zone> · SFHA <yes/no> [FEMA]
 **Comps:** <N> sold · median <$> · <$/sqft> · range <$low>–<$high>; <N> active · median list <$> [MLS]
 **Market:** <county> HPI <index> (<yoy>) · 30-yr <rate>% · ZIP home value <$> (<yoy>) · for-sale <N> (<yoy>) [FRED/Zillow]
@@ -193,8 +227,10 @@ so; do not invent price, beds, baths, or square footage.
 Before the chat answer, check the pack:
 
 - Every figure in the chat traces to the pack or the listing page.
-- The deal sheet agrees with the assessor card and grand-list text, and every
-  town-record fact it carries has its `sources.csv` row.
+- Every fact is cited to the document that contains it: sale to the sales
+  report, deed to the transfer layer or index, rate to the rate card, value to
+  the grand list. The deal sheet agrees with the assessor card and grand-list
+  text, and every town-record fact it carries has its own `sources.csv` row.
 - The Market header county matches the town's county. Never infer the county
   from the ZIP.
 - A source that was not queried is not a negative. Do not write "no recorded

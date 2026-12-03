@@ -220,6 +220,27 @@ enum Command {
         /// The source name shown for that page. Defaults to "town record".
         #[arg(long, default_value = "town record")]
         town_record_label: String,
+        /// The source name for the annual tax when it came from another page.
+        #[arg(long)]
+        tax_source_label: Option<String>,
+        /// The page the annual tax came from. Defaults to --town-record-url.
+        #[arg(long)]
+        tax_source_url: Option<String>,
+        /// True when the annual tax is an estimate, not the bill.
+        #[arg(long)]
+        tax_estimated: bool,
+        /// The source name for the last sale when it came from another page.
+        #[arg(long)]
+        sale_source_label: Option<String>,
+        /// The page the last sale came from. Defaults to --town-record-url.
+        #[arg(long)]
+        sale_source_url: Option<String>,
+        /// The source name for the current deed when it came from another page.
+        #[arg(long)]
+        deed_source_label: Option<String>,
+        /// The page the current deed came from. Defaults to --town-record-url.
+        #[arg(long)]
+        deed_source_url: Option<String>,
         /// Current deed date, for example 2012-07-02.
         #[arg(long)]
         deed_date: Option<String>,
@@ -397,6 +418,13 @@ fn run(cli: Cli) -> Result<()> {
             tax,
             town_record_url,
             town_record_label,
+            tax_source_label,
+            tax_source_url,
+            tax_estimated,
+            sale_source_label,
+            sale_source_url,
+            deed_source_label,
+            deed_source_url,
             deed_date,
             deed_book,
             deed_page,
@@ -443,6 +471,13 @@ fn run(cli: Cli) -> Result<()> {
             tax,
             town_record_url,
             town_record_label,
+            tax_source_label,
+            tax_source_url,
+            tax_estimated,
+            sale_source_label,
+            sale_source_url,
+            deed_source_label,
+            deed_source_url,
             deed_date,
             deed_book,
             deed_page,
@@ -753,6 +788,89 @@ mod tests {
                 assert_eq!(deed_date.as_deref(), Some("2012-07-02"));
                 assert_eq!(deed_book.as_deref(), Some("1180"));
                 assert_eq!(deed_page.as_deref(), Some("272"));
+            }
+            other => panic!("expected report, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn report_parses_the_per_fact_source_flags_and_the_estimate_flag() {
+        let cli = Cli::try_parse_from([
+            "listing-intel",
+            "report",
+            "--address",
+            "1 Test Road",
+            "--tax-source-label",
+            "rate card",
+            "--tax-source-url",
+            "https://example.test/rate-card",
+            "--sale-source-label",
+            "sales report",
+            "--sale-source-url",
+            "https://example.test/sales",
+            "--deed-source-label",
+            "VCGI transfers",
+            "--deed-source-url",
+            "https://example.test/transfers",
+            "--tax-estimated",
+        ])
+        .expect("per-fact source flags parse");
+
+        match cli.command {
+            Command::Report {
+                tax_source_label,
+                tax_source_url,
+                sale_source_label,
+                sale_source_url,
+                deed_source_label,
+                deed_source_url,
+                tax_estimated,
+                ..
+            } => {
+                assert_eq!(tax_source_label.as_deref(), Some("rate card"));
+                assert_eq!(
+                    tax_source_url.as_deref(),
+                    Some("https://example.test/rate-card")
+                );
+                assert_eq!(sale_source_label.as_deref(), Some("sales report"));
+                assert_eq!(
+                    sale_source_url.as_deref(),
+                    Some("https://example.test/sales")
+                );
+                assert_eq!(deed_source_label.as_deref(), Some("VCGI transfers"));
+                assert_eq!(
+                    deed_source_url.as_deref(),
+                    Some("https://example.test/transfers")
+                );
+                assert!(tax_estimated);
+            }
+            other => panic!("expected report, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_per_fact_sources_default_to_nothing_and_the_tax_to_a_bill() {
+        let cli = Cli::try_parse_from(["listing-intel", "report", "--address", "1 Test Road"])
+            .expect("report parses");
+
+        match cli.command {
+            Command::Report {
+                tax_source_url,
+                tax_source_label,
+                sale_source_url,
+                sale_source_label,
+                deed_source_url,
+                deed_source_label,
+                tax_estimated,
+                ..
+            } => {
+                assert!(tax_source_url.is_none());
+                assert!(tax_source_label.is_none());
+                assert!(sale_source_url.is_none());
+                assert!(sale_source_label.is_none());
+                assert!(deed_source_url.is_none());
+                assert!(deed_source_label.is_none());
+                assert!(!tax_estimated);
             }
             other => panic!("expected report, got {other:?}"),
         }

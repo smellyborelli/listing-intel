@@ -11,3 +11,25 @@ land_records_label = "City land records"
 tax_url = "https://www.burlingtonvt.gov/429/Property-Tax-Calculator"
 tax_label = "City tax page"
 permit_portal_url = "https://burlingtonvt.portal.opengov.com/"
+
+# Montpelier keeps no listers page: the assessor publishes the grand list and
+# the property cards live on the Patriot Properties tenant. The tax rate card
+# is the water/sewer/CSO-inclusive warrant schedule. The City Clerk holds land
+# records; the planning office runs zoning and permits.
+[[towns]]
+name = "MONTPELIER"
+assessor_url = "https://www.montpelier-vt.org/149/Assessor"
+assessor_label = "City assessor"
+property_cards_url = "http://montpeliervt.patriotproperties.com/default.asp"
+property_cards_label = "City property cards"
+grand_list_url = "https://www.montpelier-vt.org/DocumentCenter/View/12867"
+grand_list_label = "2026 grand list"
+grand_list_year = 2026
+rate_card_url = "https://www.montpelier-vt.org/DocumentCenter/View/12904"
+rate_card_label = "2026 tax rate card"
+land_records_url = "https://www.montpelier-vt.org/162/City-Clerk"
+land_records_label = "City clerk land records"
+tax_url = "https://www.montpelier-vt.org/303/Property-Tax-Information"
+tax_label = "City treasurer / assessor"
+permit_portal_url = "https://www.montpelier-vt.org/228/Planning-Community-Development"
+permit_portal_label = "City planning and zoning"

@@ -80,6 +80,22 @@ pub struct TownSources {
     #[serde(default = "default_assessor_label")]
     pub assessor_label: String,
     #[serde(default)]
+    pub property_cards_url: String,
+    #[serde(default = "default_property_cards_label")]
+    pub property_cards_label: String,
+    #[serde(default)]
+    pub grand_list_url: String,
+    #[serde(default = "default_grand_list_label")]
+    pub grand_list_label: String,
+    /// The grand list year the town publishes. It overrides the year the VCGI
+    /// parcel layer carries, which lags a town's reappraisal.
+    #[serde(default)]
+    pub grand_list_year: Option<i32>,
+    #[serde(default)]
+    pub rate_card_url: String,
+    #[serde(default = "default_rate_card_label")]
+    pub rate_card_label: String,
+    #[serde(default)]
     pub land_records_url: String,
     #[serde(default = "default_land_records_label")]
     pub land_records_label: String,
@@ -89,10 +105,24 @@ pub struct TownSources {
     pub tax_label: String,
     #[serde(default)]
     pub permit_portal_url: String,
+    #[serde(default = "default_permit_portal_label")]
+    pub permit_portal_label: String,
 }
 
 fn default_assessor_label() -> String {
     "town lister".to_string()
+}
+
+fn default_property_cards_label() -> String {
+    "property cards".to_string()
+}
+
+fn default_grand_list_label() -> String {
+    "grand list".to_string()
+}
+
+fn default_rate_card_label() -> String {
+    "tax rate card".to_string()
 }
 
 fn default_land_records_label() -> String {
@@ -101,6 +131,10 @@ fn default_land_records_label() -> String {
 
 fn default_tax_label() -> String {
     "town office".to_string()
+}
+
+fn default_permit_portal_label() -> String {
+    "permit portal".to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -831,7 +865,45 @@ mod tests {
             sources.permit_portal_url,
             "https://burlingtonvt.portal.opengov.com/"
         );
+        assert!(sources.grand_list_year.is_none());
         assert!(town_sources("EXAMPLE").is_none());
+    }
+
+    #[test]
+    fn montpelier_publishes_each_record_link_and_its_grand_list_year() {
+        let sources = town_sources("Montpelier").expect("Montpelier registry entry");
+
+        assert_eq!(sources.name, "MONTPELIER");
+        assert_eq!(
+            sources.assessor_url,
+            "https://www.montpelier-vt.org/149/Assessor"
+        );
+        assert_eq!(sources.assessor_label, "City assessor");
+        assert_eq!(
+            sources.property_cards_url,
+            "http://montpeliervt.patriotproperties.com/default.asp"
+        );
+        assert_eq!(
+            sources.grand_list_url,
+            "https://www.montpelier-vt.org/DocumentCenter/View/12867"
+        );
+        assert_eq!(sources.grand_list_year, Some(2026));
+        assert_eq!(
+            sources.rate_card_url,
+            "https://www.montpelier-vt.org/DocumentCenter/View/12904"
+        );
+        assert_eq!(
+            sources.land_records_url,
+            "https://www.montpelier-vt.org/162/City-Clerk"
+        );
+        assert_eq!(
+            sources.tax_url,
+            "https://www.montpelier-vt.org/303/Property-Tax-Information"
+        );
+        assert_eq!(
+            sources.permit_portal_url,
+            "https://www.montpelier-vt.org/228/Planning-Community-Development"
+        );
     }
 
     #[test]
@@ -845,6 +917,11 @@ mod tests {
         assert!(sources.land_records_url.is_empty());
         assert_eq!(sources.land_records_label, "town clerk");
         assert_eq!(sources.tax_label, "town office");
+        assert_eq!(sources.property_cards_label, "property cards");
+        assert_eq!(sources.grand_list_label, "grand list");
+        assert_eq!(sources.rate_card_label, "tax rate card");
+        assert_eq!(sources.permit_portal_label, "permit portal");
+        assert!(sources.grand_list_year.is_none());
     }
 
     #[test]

@@ -56,6 +56,16 @@ pub struct ReportArgs {
     pub town_record_url: Option<String>,
     /// The name shown as that page's source, for example `City assessor record`.
     pub town_record_label: String,
+    /// The page and name for each town-record fact when they came from
+    /// different documents. `None` falls back to the town record page.
+    pub tax_source_url: Option<String>,
+    pub tax_source_label: Option<String>,
+    pub sale_source_url: Option<String>,
+    pub sale_source_label: Option<String>,
+    pub deed_source_url: Option<String>,
+    pub deed_source_label: Option<String>,
+    /// True when the annual tax is an estimate, not the bill.
+    pub tax_estimated: bool,
     /// The current deed, when it differs from the last-sale deed.
     pub deed_date: Option<String>,
     pub deed_book: Option<String>,
@@ -608,6 +618,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
 
     let data = ReportData {
         address: address.clone(),
+        town_name: (!town_name.is_empty()).then(|| town_name.clone()),
         generated_at,
         zip,
         parcel,
@@ -652,6 +663,13 @@ pub fn run(args: ReportArgs) -> Result<()> {
         requested_tax: args.tax,
         town_record_url: args.town_record_url.clone(),
         town_record_label: args.town_record_label.clone(),
+        tax_source_url: args.tax_source_url.clone(),
+        tax_source_label: args.tax_source_label.clone(),
+        sale_source_url: args.sale_source_url.clone(),
+        sale_source_label: args.sale_source_label.clone(),
+        deed_source_url: args.deed_source_url.clone(),
+        deed_source_label: args.deed_source_label.clone(),
+        tax_estimated: args.tax_estimated,
         requested_deed_date: args.deed_date.clone(),
         requested_deed_book: args.deed_book.clone(),
         requested_deed_page: args.deed_page.clone(),
@@ -1158,6 +1176,13 @@ set the homestead tax rates at $1.7000 and the non-resident tax rate at $1.9000
             tax: None,
             town_record_url: None,
             town_record_label: "town record".to_string(),
+            tax_source_url: None,
+            tax_source_label: None,
+            sale_source_url: None,
+            sale_source_label: None,
+            deed_source_url: None,
+            deed_source_label: None,
+            tax_estimated: false,
             deed_date: None,
             deed_book: None,
             deed_page: None,
