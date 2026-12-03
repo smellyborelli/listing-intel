@@ -52,7 +52,7 @@ export. Steps are in `## CMA`; the files stay local.
 
 ```sh
 cd ~/.agents/skills/listing-intel
-bin/listing-intel report --address "<address>" --desktop \
+bin/listing-intel report --address "<address>" --town "<town>" --desktop \
   [--sqft <living area>] [--list-price <price>] [--year <year>] \
   [--beds <n>] [--baths <n>] [--acres <acres>] \
   [--listing-url <url>] [--mls-id <id>] \
@@ -64,8 +64,12 @@ bin/listing-intel report --address "<address>" --desktop \
   [--deed-source-label <name>] [--deed-source-url <url>] \
   [--tax-estimated] \
   [--deed-date <date>] [--deed-book <book>] [--deed-page <page>]
-bin/listing-intel cards --address "<address>"
+bin/listing-intel cards --address "<address>" --town "<town>"
 ```
+
+Always pass `--town <town>`, the town segment before the state and ZIP
+(`Montpelier` in `248 Test Lane, Montpelier, VT 05602`). The CLI reads that
+segment itself; `--town` overrides it. Passing both is the safe habit.
 
 When you read the listing page, record the page URL and the MLS id, then pass
 both flags: `--listing-url <url> --mls-id <id>`. Pass the listing values the
@@ -91,6 +95,9 @@ a fact it does not contain:
 - Annual tax and its rate: the tax rate card (name its water/sewer/CSO
   composition when the card shows one).
 - Assessed value and owner: the grand list.
+- CAMA or property-card values: the town's property-card page, the
+  `Property record card (CAMA)` row in `sources.csv`. Link it when the chat
+  cites those values, and name a stale CAMA value as stale.
 
 Pass the page with each fact: `--tax-source-label` and `--tax-source-url`,
 `--sale-source-label` and `--sale-source-url`, `--deed-source-label` and
@@ -109,6 +116,20 @@ When the CAMA or assessor card and the listing disagree on owner, last sale,
 beds, or baths, use the newer source (usually the listing for beds and baths,
 the town record for owner and sale) and name the CAMA values as stale. Never
 silently overwrite one with the other.
+
+## Address resolution
+
+The town in the address is a hard filter, not a preference. `248 Test Lane,
+Montpelier, VT 05602` resolves to the Montpelier parcel even when another town
+stores the same street. The CLI reads the segment before the state and ZIP as
+the town, passes it into the VCGI parcel and E911 queries, and refuses a parcel
+in another town. With a town and no matching parcel the resolver returns a
+named error; the pack records it as a Subject gap and never carries a parcel
+from another town. A bare `248 Test Lane` with no town is ambiguous when two
+towns carry it.
+
+Pass `--town <town>` on every run; it overrides the parsed town. After a run,
+check the Subject SPAN and town before trusting the pack.
 
 The report's last line is `Pack: <path>`. Open that folder. Read the sections
 that exist in `report.md`; empty sections are omitted. Do not read the full
@@ -144,7 +165,7 @@ category the pack never checked is a gap, not a negative.
 5. Put the files in `records/` with these names, then rerun.
 
 ```sh
-bin/listing-intel report --address "<address>" --records-dir records/ --desktop
+bin/listing-intel report --address "<address>" --town "<town>" --records-dir records/ --desktop
 ```
 
 ```
@@ -186,7 +207,7 @@ on the results grid; choose CSV. The default headers are fine: the tool matches
 they are licensed.
 
 ```sh
-bin/listing-intel report --address "<address>" \
+bin/listing-intel report --address "<address>" --town "<town>" \
   --csv solds.csv --active-csv actives.csv \
   --subject-sqft <sqft> --desktop
 ```
@@ -229,8 +250,9 @@ Before the chat answer, check the pack:
 - Every figure in the chat traces to the pack or the listing page.
 - Every fact is cited to the document that contains it: sale to the sales
   report, deed to the transfer layer or index, rate to the rate card, value to
-  the grand list. The deal sheet agrees with the assessor card and grand-list
-  text, and every town-record fact it carries has its own `sources.csv` row.
+  the grand list, CAMA values to the property-card page. The deal sheet agrees
+  with the assessor card and grand-list text, and every town-record fact it
+  carries has its own `sources.csv` row.
 - The Market header county matches the town's county. Never infer the county
   from the ZIP.
 - A source that was not queried is not a negative. Do not write "no recorded
@@ -259,7 +281,7 @@ The public record is not a CMA. If you want a full CMA, here is what I need:
 
 Then rerun:
 
-bin/listing-intel report --address "<address>" --csv solds.csv \
+bin/listing-intel report --address "<address>" --town "<town>" --csv solds.csv \
   --active-csv actives.csv --subject-sqft <sqft> --desktop
 ```
 

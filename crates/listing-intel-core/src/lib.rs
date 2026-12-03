@@ -50,7 +50,7 @@ pub use sources::ptt::{
 };
 pub use sources::vcgi::{
     DoctorCheck, HttpTransport, JsonResponse, Transport, VcgiClient, address_forms, doctor,
-    normalize_address,
+    normalize_address, town_hint,
 };
 pub use sources::zillow::{ZillowHttp, ZillowTransport};
 pub use town::assessor::{AssessorCard, AssessorSale, parse_assessor_card};
@@ -64,7 +64,8 @@ pub use town::tax::{TaxRates, annual_estimate, parse_rates};
 pub use town::{
     DEED_SEARCH_URL, LAND_SURVEY_URL, PARCEL_VIEWER_URL, TownConfig, TownHttp, TownRecord,
     TownSource, TownSources, TownTransport, VGSI_SEARCH_URL, WWDOCS_SEARCH_URL,
-    default_town_cache_dir, lookup_town, not_configured_gap, town_config, town_sources,
+    default_town_cache_dir, lookup_town, not_configured_gap, title_case_town, town_config,
+    town_sources,
 };
 pub use types::{
     Comp, MarketGap, MarketPoint, MarketReport, Parcel, ParcelReport, RentalComp, SourceRef,

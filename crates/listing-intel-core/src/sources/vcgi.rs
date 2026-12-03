@@ -182,19 +182,39 @@ impl<T: Transport> VcgiClient<T> {
         if forms.is_empty() {
             return Err(Error::BadInput("address is empty".to_string()));
         }
-        let street = normalized_street(address);
         let base_form = forms[0].clone();
-        // A town hint from the address beats no town. The Census city is the
-        // last resort and is read in the envelope fallback.
-        let town = town.map(normalize_town).or_else(|| town_hint(address));
+        // An explicit `--town` overrides the town written in the address; from
+        // here on both are the same hard hint. A town hint is never a
+        // preference: a parcel in another town is not a candidate.
+        let town = town
+            .map(normalize_town)
+            .filter(|town| !town.is_empty())
+            .or_else(|| town_hint(address));
         let town = town.as_deref();
+        let street = match town {
+            Some(town) => strip_trailing_town_named(&normalized_street(address), town),
+            None => normalized_street(address),
+        };
 
         // Exact parcel-layer matches first, raw spelling then suffix variant.
+        // Several rows for the same street are a match only when the town
+        // narrows them to one parcel; picking the first would cross towns.
         for form in &forms {
             let url = parcel_lookup_url(form, town);
             let body = self.get(&url)?;
-            if let Some(parcel) = parse_parcel_body(&body) {
-                return self.report_for(parcel, vec![source(&url, &self.retrieved_at)], None);
+            let parcels = parcels_in_town(parse_parcels_body(&body), town);
+            match parcels.len() {
+                1 => {
+                    let parcel = parcels.into_iter().next().expect("one parcel");
+                    return self.report_for(parcel, vec![source(&url, &self.retrieved_at)], None);
+                }
+                count if count > 1 => {
+                    return Err(Error::NoParcelAmbiguous {
+                        address: address.to_string(),
+                        candidates: parcel_candidates(&parcels),
+                    });
+                }
+                _ => {}
             }
         }
 
@@ -205,10 +225,17 @@ impl<T: Transport> VcgiClient<T> {
             let Some(body) = self.optional_get(&url) else {
                 continue;
             };
-            if let Some(candidate) = parse_e911_feature(&body) {
-                let parcel_url = parcel_by_span_url(&candidate.span);
-                let parcel_body = self.get(&parcel_url)?;
-                if let Some(parcel) = parse_parcel_body(&parcel_body) {
+            let candidates = e911_in_town(parse_e911_candidates(&body), town);
+            match candidates.len() {
+                1 => {
+                    let candidate = candidates.into_iter().next().expect("one candidate");
+                    let parcel_url = parcel_by_span_url(&candidate.span);
+                    let parcel_body = self.get(&parcel_url)?;
+                    let parcel = parcel_by_span(&parcel_body, &candidate.span);
+                    let Some(parcel) = parcel.filter(|parcel| parcel_matches_town(parcel, town))
+                    else {
+                        continue;
+                    };
                     let note = (form != &base_form).then(|| {
                         format!(
                             "Address matched E911 \"{}\" by street variant; parcel stores \"{}\"; confirm the stored address.",
@@ -224,21 +251,38 @@ impl<T: Transport> VcgiClient<T> {
                         note,
                     );
                 }
+                count if count > 1 => {
+                    return Err(Error::NoParcelAmbiguous {
+                        address: address.to_string(),
+                        candidates: candidate_addresses(
+                            candidates
+                                .iter()
+                                .map(|candidate| candidate.address.as_str()),
+                        ),
+                    });
+                }
+                _ => {}
             }
         }
 
         // Fallback 2: E911 by house number, then filter by the street tokens.
-        if let (Some(town), Some(house)) = (town, house_number(&street)) {
-            let url = e911_house_url(house, Some(town));
+        // The town stays in the query when there is one, and the response is
+        // filtered again so a server that ignores the clause cannot hand back
+        // another town's point.
+        if let Some(house) = house_number(&street) {
+            let url = e911_house_url(house, town);
             // A gated E911 lookup is a miss, not a fatal error.
             if let Some(body) = self.optional_get(&url) {
-                let candidates = matching_e911_candidates(&body, &street);
+                let candidates = e911_in_town(matching_e911_candidates(&body, &street), town);
                 match candidates.len() {
                     1 => {
                         let candidate = &candidates[0];
                         let parcel_url = parcel_by_span_url(&candidate.span);
                         let parcel_body = self.get(&parcel_url)?;
-                        if let Some(parcel) = parse_parcel_body(&parcel_body) {
+                        let parcel = parcel_by_span(&parcel_body, &candidate.span);
+                        if let Some(parcel) =
+                            parcel.filter(|parcel| parcel_matches_town(parcel, town))
+                        {
                             let note = format!(
                                 "Address matched E911 \"{}\" by house number; confirm the stored address.",
                                 candidate.address
@@ -269,25 +313,30 @@ impl<T: Transport> VcgiClient<T> {
         }
 
         // Fallback 3: Census point, then a small parcel envelope around it.
+        // The envelope is filtered by the same town; an envelope candidate in
+        // another town is dropped, not used.
         let url = census_lookup_url(address);
         let body = self.get(&url)?;
         if let Some(location) = parse_census_location(&body) {
             if let Some(house) = house_number(&street) {
-                let envelope_url = parcel_envelope_url(location.lat, location.lon);
+                let envelope_url = parcel_envelope_url(location.lat, location.lon, town);
                 let envelope_body = self.get(&envelope_url)?;
-                let candidates = matching_envelope_candidates(&envelope_body, house);
+                let candidates = matching_envelope_candidates(&envelope_body, house, town);
                 match candidates.len() {
                     1 => {
                         let candidate = &candidates[0];
                         let parcel_url = parcel_by_span_url(&candidate.span);
                         let parcel_body = self.get(&parcel_url)?;
-                        if let Some(parcel) = parse_parcel_body(&parcel_body) {
-                            let town = location
+                        let parcel = parcel_by_span(&parcel_body, &candidate.span);
+                        if let Some(parcel) =
+                            parcel.filter(|parcel| parcel_matches_town(parcel, town))
+                        {
+                            let note = match location
                                 .city
                                 .as_deref()
                                 .map(normalize_town)
-                                .filter(|town| !town.is_empty());
-                            let note = match town {
+                                .filter(|town| !town.is_empty())
+                            {
                                 Some(town) => format!(
                                     "Address matched parcel \"{}\" by envelope in {town}; confirm the stored address.",
                                     parcel.address
@@ -320,15 +369,9 @@ impl<T: Transport> VcgiClient<T> {
                     _ => {}
                 }
             }
-            return Err(Error::NoParcel {
-                address: address.to_string(),
-                lat: location.lat,
-                lon: location.lon,
-            });
+            return Err(no_parcel_error(address, town, Some(&location)));
         }
-        Err(Error::NoParcelNoCoordinates {
-            address: address.to_string(),
-        })
+        Err(no_parcel_error(address, town, None))
     }
 
     fn report_for(
@@ -534,9 +577,17 @@ fn normalized_street(raw: &str) -> String {
     remove_trailing_town(&normalized)
 }
 
-/// The town after the first comma, or the trailing town tokens before the
-/// comma. Only the names in `data/towns.toml` count.
+/// The town an address names, read from its comma segments. The walk starts
+/// at the last segment, skips state/ZIP segments, and stops at the first
+/// remaining segment: for `248 Test Lane, Montpelier, VT 05602` that is
+/// `MONTPELIER`, whether or not the town is in the adapter registry. A
+/// configured town name at the end of the street is the fallback for an
+/// address with no comma between the street and the town.
 pub fn town_hint(address: &str) -> Option<String> {
+    if let Some(town) = comma_segment_town(address) {
+        return Some(town);
+    }
+
     let names = configured_town_names();
     if names.is_empty() {
         return None;
@@ -552,6 +603,45 @@ pub fn town_hint(address: &str) -> Option<String> {
 
     let normalized = strip_trailing_state_zip(&normalize_address(address));
     town_name_suffix(&normalized, &names)
+}
+
+/// The comma segment that carries the town. Segments are read from the end so
+/// a suite segment before the town, a trailing country, or a ZIP does not hide
+/// it. The first non-state segment decides: if it has digits it is the street,
+/// and the address names no town.
+fn comma_segment_town(address: &str) -> Option<String> {
+    let segments: Vec<&str> = address
+        .split(',')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    for segment in segments.iter().rev() {
+        let normalized = strip_trailing_state_zip(&normalize_address(segment));
+        if normalized.is_empty() || is_state_token(&normalized) {
+            continue;
+        }
+        return is_plausible_town(&normalized).then_some(normalized);
+    }
+    None
+}
+
+fn is_state_token(normalized: &str) -> bool {
+    matches!(normalized, "VT" | "VERMONT" | "US" | "USA")
+}
+
+/// A town segment carries no house number, ZIP, or unit number.
+fn is_plausible_town(normalized: &str) -> bool {
+    !normalized.is_empty()
+        && normalized.len() <= 40
+        && !normalized
+            .chars()
+            .any(|character| character.is_ascii_digit())
+        && normalized.chars().all(|character| {
+            character.is_alphabetic() || matches!(character, ' ' | '-' | '\'' | '.')
+        })
 }
 
 fn town_name_prefix(normalized: &str, names: &[String]) -> Option<String> {
@@ -590,25 +680,48 @@ fn remove_trailing_town(normalized: &str) -> String {
 }
 
 fn normalize_town(raw: &str) -> String {
-    let normalized = normalize_address(raw);
-    normalized
-        .strip_suffix(" VT")
-        .unwrap_or(&normalized)
-        .to_string()
+    strip_trailing_state_zip(&normalize_address(raw))
+}
+
+/// Remove a town token the caller passed or the address carried from the end
+/// of a normalized street. `248 TEST LANE MONTPELIER` becomes
+/// `248 TEST LANE`; a street that does not end in the town is unchanged.
+fn strip_trailing_town_named(street: &str, town: &str) -> String {
+    let key = normalize_address(town);
+    if key.is_empty() {
+        return street.to_string();
+    }
+    if street == key {
+        return String::new();
+    }
+    match street.strip_suffix(&format!(" {key}")) {
+        Some(head) => head.trim().to_string(),
+        None => street.to_string(),
+    }
 }
 
 fn strip_trailing_state_zip(normalized: &str) -> String {
     let mut tokens: Vec<&str> = normalized.split_whitespace().collect();
-    if tokens
-        .last()
-        .is_some_and(|token| token.len() == 5 && token.chars().all(|c| c.is_ascii_digit()))
-    {
+    if tokens.last().is_some_and(|token| is_zip_token(token)) {
         tokens.pop();
     }
     if tokens.last().is_some_and(|token| *token == "VT") {
         tokens.pop();
     }
     tokens.join(" ")
+}
+
+/// `05602` and `05602-1234` are ZIP codes; `248` is a house number.
+fn is_zip_token(token: &str) -> bool {
+    let (main, plus) = match token.split_once('-') {
+        Some((main, plus)) => (main, Some(plus)),
+        None => (token, None),
+    };
+    main.len() == 5
+        && main.chars().all(|character| character.is_ascii_digit())
+        && plus.is_none_or(|plus| {
+            plus.len() == 4 && plus.chars().all(|character| character.is_ascii_digit())
+        })
 }
 
 fn replace_last_token(address: &str, map: &[(&str, &str)]) -> Option<String> {
@@ -679,8 +792,9 @@ fn e911_house_url(house: &str, town: Option<&str>) -> String {
 }
 
 /// A small box around a Census point. The longitude delta grows by `1/cos(lat)`
-/// so the box stays the same physical width.
-fn parcel_envelope_url(lat: f64, lon: f64) -> String {
+/// so the box stays the same physical width. A town hint becomes a `TOWN`
+/// clause, and the response is filtered again by the caller.
+fn parcel_envelope_url(lat: f64, lon: f64, town: Option<&str>) -> String {
     let lat_delta = ENVELOPE_DEGREES;
     let lon_delta = ENVELOPE_DEGREES / lat.to_radians().cos();
     let geometry = format!(
@@ -690,6 +804,10 @@ fn parcel_envelope_url(lat: f64, lon: f64) -> String {
         lon + lon_delta,
         lat + lat_delta
     );
+    let mut clause = "PROPTYPE='PARCEL'".to_string();
+    if let Some(town) = town {
+        clause.push_str(&format!(" AND TOWN = '{}'", sql_escape(town)));
+    }
     build_url(
         PARCEL_LAYER,
         &[
@@ -697,8 +815,8 @@ fn parcel_envelope_url(lat: f64, lon: f64) -> String {
             ("geometryType", "esriGeometryEnvelope"),
             ("inSR", "4326"),
             ("spatialRel", "esriSpatialRelIntersects"),
-            ("where", "PROPTYPE='PARCEL'"),
-            ("outFields", "SPAN,E911ADDR,PROPTYPE"),
+            ("where", clause.as_str()),
+            ("outFields", "SPAN,E911ADDR,TOWN,PROPTYPE"),
             ("returnGeometry", "false"),
             ("f", "json"),
         ],
@@ -881,12 +999,40 @@ fn ensure_arcgis_ok(body: &Value, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Every parcel row in a response, deduped by SPAN. An empty `features` array
+/// is no match. The caller applies the town hint as a filter, never as a
+/// preference, so a row in another town can never be picked.
+fn parse_parcels_body(body: &Value) -> Vec<Parcel> {
+    let Some(features) = body.get("features").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut parcels: Vec<Parcel> = Vec::new();
+    for feature in features {
+        let Some(attrs) = feature.get("attributes") else {
+            continue;
+        };
+        let Some(parcel) = parse_parcel_attributes(attrs) else {
+            continue;
+        };
+        if !parcels.iter().any(|seen| seen.span == parcel.span) {
+            parcels.push(parcel);
+        }
+    }
+    parcels
+}
+
 fn parse_parcel_body(body: &Value) -> Option<Parcel> {
-    let attrs = body
-        .get("features")?
-        .as_array()?
-        .first()?
-        .get("attributes")?;
+    parse_parcels_body(body).into_iter().next()
+}
+
+/// The row for one SPAN inside a `SPAN = '...'` response.
+fn parcel_by_span(body: &Value, span: &str) -> Option<Parcel> {
+    parse_parcels_body(body)
+        .into_iter()
+        .find(|parcel| parcel.span == span)
+}
+
+fn parse_parcel_attributes(attrs: &Value) -> Option<Parcel> {
     let span = string_field(attrs, "SPAN")?;
     let land_value = int_field(attrs, "LAND_LV");
     let improvement_value = int_field(attrs, "IMPRV_LV");
@@ -908,7 +1054,42 @@ fn parse_parcel_body(body: &Value) -> Option<Parcel> {
         improvement_value,
         total_value,
         gl_year: int_field(attrs, "GLYEAR").map(|value| value as i32),
+        vcgi_gl_year: None,
     })
+}
+
+/// Keep the rows whose TOWN is the hint's town. A hint is a hard filter.
+fn parcels_in_town(parcels: Vec<Parcel>, town: Option<&str>) -> Vec<Parcel> {
+    match town {
+        Some(town) => parcels
+            .into_iter()
+            .filter(|parcel| parcel_matches_town(parcel, Some(town)))
+            .collect(),
+        None => parcels,
+    }
+}
+
+fn parcel_matches_town(parcel: &Parcel, town: Option<&str>) -> bool {
+    match town {
+        Some(town) => normalize_town(&parcel.town) == normalize_town(town),
+        None => true,
+    }
+}
+
+/// Candidate labels for the ambiguity error, with the town when the parcel
+/// carries one. Two towns with the same street read `... (WINOOSKI)`.
+fn parcel_candidates(parcels: &[Parcel]) -> String {
+    parcels
+        .iter()
+        .map(|parcel| {
+            if parcel.town.is_empty() {
+                parcel.address.clone()
+            } else {
+                format!("{} ({})", parcel.address, parcel.town)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// One E911 point candidate. A null SPAN is a miss, not a parcel.
@@ -916,13 +1097,25 @@ fn parse_parcel_body(body: &Value) -> Option<Parcel> {
 struct E911Candidate {
     span: String,
     address: String,
+    town: Option<String>,
 }
 
-fn parse_e911_feature(body: &Value) -> Option<E911Candidate> {
-    body.get("features")?
-        .as_array()?
-        .first()
-        .and_then(parse_e911_candidate)
+fn parse_e911_candidates(body: &Value) -> Vec<E911Candidate> {
+    let Some(features) = body.get("features").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<E911Candidate> = Vec::new();
+    for feature in features {
+        let Some(candidate) = parse_e911_candidate(feature) else {
+            continue;
+        };
+        // One parcel can have more than one E911 point; the SPAN is the
+        // candidate, not the point.
+        if !candidates.iter().any(|seen| seen.span == candidate.span) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
 }
 
 fn parse_e911_candidate(feature: &Value) -> Option<E911Candidate> {
@@ -930,22 +1123,34 @@ fn parse_e911_candidate(feature: &Value) -> Option<E911Candidate> {
     Some(E911Candidate {
         span: string_field(attrs, "SPAN")?,
         address: string_field(attrs, "PRIMARYADDRESS").unwrap_or_default(),
+        town: string_field(attrs, "TOWNNAME"),
     })
+}
+
+/// Filter E911 candidates by the town hint. A candidate with no TOWNNAME is
+/// kept; the parcel-by-SPAN step verifies its town.
+fn e911_in_town(candidates: Vec<E911Candidate>, town: Option<&str>) -> Vec<E911Candidate> {
+    let Some(town) = town else {
+        return candidates;
+    };
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            candidate
+                .town
+                .as_deref()
+                .is_none_or(|found| normalize_town(found) == normalize_town(town))
+        })
+        .collect()
 }
 
 /// Keep the candidates whose street tokens after the house number agree.
 fn matching_e911_candidates(body: &Value, street: &str) -> Vec<E911Candidate> {
     let requested = street_key_tokens(street);
-    body.get("features")
-        .and_then(Value::as_array)
-        .map(|features| {
-            features
-                .iter()
-                .filter_map(parse_e911_candidate)
-                .filter(|candidate| street_key_tokens(&candidate.address) == requested)
-                .collect()
-        })
-        .unwrap_or_default()
+    parse_e911_candidates(body)
+        .into_iter()
+        .filter(|candidate| street_key_tokens(&candidate.address) == requested)
+        .collect()
 }
 
 /// The tokens that identify a street. The house number and the noise words
@@ -980,24 +1185,63 @@ fn candidate_addresses<'a>(addresses: impl Iterator<Item = &'a str>) -> String {
     addresses.collect::<Vec<_>>().join("; ")
 }
 
+/// The error for an address the fallbacks could not place. With a town hint
+/// the error names the town: the resolver refuses to hand back a parcel in
+/// another town, even when the Census point was usable.
+fn no_parcel_error(address: &str, town: Option<&str>, location: Option<&CensusLocation>) -> Error {
+    match (town, location) {
+        (Some(town), _) => Error::NoParcelInTown {
+            address: address.to_string(),
+            town: town.to_string(),
+        },
+        (None, Some(location)) => Error::NoParcel {
+            address: address.to_string(),
+            lat: location.lat,
+            lon: location.lon,
+        },
+        (None, None) => Error::NoParcelNoCoordinates {
+            address: address.to_string(),
+        },
+    }
+}
+
 /// One parcel candidate from an envelope query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParcelCandidate {
     span: String,
     address: String,
+    town: Option<String>,
 }
 
-fn matching_envelope_candidates(body: &Value, house: &str) -> Vec<ParcelCandidate> {
-    body.get("features")
-        .and_then(Value::as_array)
-        .map(|features| {
-            features
-                .iter()
-                .filter_map(parse_parcel_candidate)
-                .filter(|candidate| starts_with_house(&candidate.address, house))
-                .collect()
-        })
-        .unwrap_or_default()
+fn matching_envelope_candidates(
+    body: &Value,
+    house: &str,
+    town: Option<&str>,
+) -> Vec<ParcelCandidate> {
+    let Some(features) = body.get("features").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<ParcelCandidate> = Vec::new();
+    for feature in features {
+        let Some(candidate) = parse_parcel_candidate(feature) else {
+            continue;
+        };
+        if !starts_with_house(&candidate.address, house) {
+            continue;
+        }
+        if let Some(town) = town
+            && candidate
+                .town
+                .as_deref()
+                .is_some_and(|found| normalize_town(found) != normalize_town(town))
+        {
+            continue;
+        }
+        if !candidates.iter().any(|seen| seen.span == candidate.span) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
 }
 
 fn parse_parcel_candidate(feature: &Value) -> Option<ParcelCandidate> {
@@ -1009,6 +1253,7 @@ fn parse_parcel_candidate(feature: &Value) -> Option<ParcelCandidate> {
     Some(ParcelCandidate {
         span: string_field(attrs, "SPAN")?,
         address: string_field(attrs, "E911ADDR").unwrap_or_default(),
+        town: string_field(attrs, "TOWN"),
     })
 }
 
@@ -1169,7 +1414,7 @@ fn read_json(path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use serde_json::json;
@@ -1311,6 +1556,16 @@ mod tests {
     }
 
     #[test]
+    fn the_town_hint_goes_into_the_parcel_and_house_number_queries() {
+        let parcel = parcel_lookup_url("248 TEST LANE", Some("MONTPELIER"));
+        assert!(parcel.contains("TOWN%20%3D%20%27MONTPELIER%27"));
+
+        let house = e911_house_url("248", Some("MONTPELIER"));
+        assert!(house.contains("PRIMARYADDRESS%20LIKE%20%27248%25%27"));
+        assert!(house.contains("TOWNNAME%20%3D%20%27MONTPELIER%27"));
+    }
+
+    #[test]
     fn a_null_component_leaves_the_total_unknown_not_zero() {
         let body = json!({
             "features": [{
@@ -1376,6 +1631,44 @@ mod tests {
         assert_eq!(
             town_hint("1 Test Road Killington, VT").as_deref(),
             Some("KILLINGTON")
+        );
+    }
+
+    #[test]
+    fn town_hint_reads_the_segment_before_the_state_and_zip() {
+        assert_eq!(
+            town_hint("248 Test Lane, Montpelier, VT 05602").as_deref(),
+            Some("MONTPELIER")
+        );
+        assert_eq!(
+            town_hint("248 Test Lane, Winooski, VT 05404").as_deref(),
+            Some("WINOOSKI")
+        );
+        assert_eq!(
+            town_hint("1 Test Road, Suite 4, Killington, VT").as_deref(),
+            Some("KILLINGTON")
+        );
+        assert_eq!(
+            town_hint("248 Test Lane, Montpelier, VT 05602-1234").as_deref(),
+            Some("MONTPELIER")
+        );
+    }
+
+    #[test]
+    fn town_hint_is_none_when_the_address_name_has_no_town() {
+        assert_eq!(town_hint("248 Test Lane"), None);
+        assert_eq!(town_hint("248 Test Lane, VT 05602"), None);
+    }
+
+    #[test]
+    fn the_town_hint_is_stripped_from_a_street_that_carries_it() {
+        assert_eq!(
+            strip_trailing_town_named("248 TEST LANE MONTPELIER", "MONTPELIER"),
+            "248 TEST LANE"
+        );
+        assert_eq!(
+            strip_trailing_town_named("248 TEST LANE", "MONTPELIER"),
+            "248 TEST LANE"
         );
     }
 
@@ -1516,6 +1809,157 @@ mod tests {
         assert!(note.contains("1 3 ROUTE 4"));
     }
 
+    /// Two towns store the same street. The fixture is the parcel layer's
+    /// answer; the transport ignores the `TOWN` clause on purpose, so the
+    /// resolver's own town filter has to keep `248 TEST LANE` apart.
+    struct TwoTownTransport {
+        urls: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Transport for TwoTownTransport {
+        fn get_json(&self, url: &str) -> Result<JsonResponse> {
+            self.urls.borrow_mut().push(url.to_string());
+            let fixture = read_json(&fixture_dir().join("two_towns.json"))?;
+            let body = if url.starts_with(PARCEL_LAYER) && url.contains("SPAN%20%3D%20%27") {
+                let span = url
+                    .split("SPAN%20%3D%20%27")
+                    .nth(1)
+                    .and_then(|rest| rest.split("%27").next())
+                    .unwrap_or_default();
+                let feature = fixture["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|feature| feature["attributes"]["SPAN"].as_str() == Some(span))
+                    .cloned();
+                match feature {
+                    Some(feature) => json!({ "features": [feature] }),
+                    None => json!({ "features": [] }),
+                }
+            } else if url.starts_with(PARCEL_LAYER) && !url.contains("esriGeometryEnvelope") {
+                fixture
+            } else {
+                json!({ "features": [] })
+            };
+            Ok(JsonResponse { status: 200, body })
+        }
+    }
+
+    fn two_town_client(urls: &Rc<RefCell<Vec<String>>>) -> VcgiClient<TwoTownTransport> {
+        VcgiClient::online(TwoTownTransport {
+            urls: Rc::clone(urls),
+        })
+    }
+
+    #[test]
+    fn the_address_town_resolves_248_test_lane_to_montpelier() {
+        let urls = Rc::new(RefCell::new(Vec::new()));
+        let report = two_town_client(&urls)
+            .parcel("248 Test Lane, Montpelier, VT 05602", None)
+            .expect("the Montpelier parcel");
+
+        assert_eq!(report.parcel.span, "999-000-10001");
+        assert_eq!(report.parcel.town, "MONTPELIER");
+        assert!(
+            urls.borrow()
+                .iter()
+                .any(|url| url.contains("TOWN%20%3D%20%27MONTPELIER%27")),
+            "the town hint never reached the parcel query: {:?}",
+            urls.borrow()
+        );
+    }
+
+    #[test]
+    fn a_bare_248_test_lane_with_two_towns_is_ambiguous() {
+        let urls = Rc::new(RefCell::new(Vec::new()));
+        let error = two_town_client(&urls)
+            .parcel("248 Test Lane", None)
+            .expect_err("two towns carry the street");
+
+        match error {
+            Error::NoParcelAmbiguous { candidates, .. } => {
+                assert!(
+                    candidates.contains("999-000-10001 (MONTPELIER)")
+                        || candidates.contains("MONTPELIER")
+                );
+                assert!(candidates.contains("WINOOSKI"));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn an_explicit_town_overrides_the_address_town() {
+        let urls = Rc::new(RefCell::new(Vec::new()));
+        let report = two_town_client(&urls)
+            .parcel("248 Test Lane, Montpelier, VT 05602", Some("Winooski"))
+            .expect("the Winooski parcel");
+
+        assert_eq!(report.parcel.span, "999-000-10002");
+        assert_eq!(report.parcel.town, "WINOOSKI");
+    }
+
+    /// The exact layer is empty, and every loose lookup answers with the
+    /// Winooski parcel as though the server ignored the `TOWN` clause. A
+    /// Montpelier hint must refuse, never return the Winooski parcel.
+    struct CrossTownTransport;
+
+    impl Transport for CrossTownTransport {
+        fn get_json(&self, url: &str) -> Result<JsonResponse> {
+            let body = if url.starts_with(E911_LAYER) && url.contains("LIKE") {
+                json!({
+                    "features": [{
+                        "attributes": {
+                            "SPAN": "999-000-10002",
+                            "PRIMARYADDRESS": "248 TEST LANE",
+                            "TOWNNAME": "WINOOSKI"
+                        }
+                    }]
+                })
+            } else if url.starts_with(CENSUS_GEOCODER) {
+                json!({
+                    "result": {
+                        "addressMatches": [{
+                            "coordinates": {"x": -72.57, "y": 44.26},
+                            "addressComponents": {"city": "Montpelier"}
+                        }]
+                    }
+                })
+            } else if url.starts_with(PARCEL_LAYER)
+                && (url.contains("SPAN%20%3D%20%27") || url.contains("esriGeometryEnvelope"))
+            {
+                json!({
+                    "features": [{
+                        "attributes": {
+                            "SPAN": "999-000-10002",
+                            "TOWN": "WINOOSKI",
+                            "E911ADDR": "248 TEST LANE",
+                            "PROPTYPE": "PARCEL"
+                        }
+                    }]
+                })
+            } else {
+                json!({"features": []})
+            };
+            Ok(JsonResponse { status: 200, body })
+        }
+    }
+
+    #[test]
+    fn a_town_hint_never_returns_a_parcel_in_another_town() {
+        let error = VcgiClient::online(CrossTownTransport)
+            .parcel("248 Test Lane, Montpelier, VT 05602", None)
+            .expect_err("the Winooski parcel is not a Montpelier match");
+
+        match error {
+            Error::NoParcelInTown { address, town } => {
+                assert_eq!(address, "248 Test Lane, Montpelier, VT 05602");
+                assert_eq!(town, "MONTPELIER");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
     /// The E911 layer answers `499 Token Required` for both query shapes;
     /// the Census point and parcel envelope must still resolve the address.
     struct GatedE911Transport {
@@ -1584,7 +2028,10 @@ mod tests {
         assert_eq!(report.parcel.address, "123 TEST ROAD");
         assert_eq!(report.parcel.total_value, Some(300_000));
         assert_eq!(report.sources.len(), 3);
-        assert_eq!(report.sources[0].url, parcel_envelope_url(43.66, -72.78));
+        assert_eq!(
+            report.sources[0].url,
+            parcel_envelope_url(43.66, -72.78, Some("KILLINGTON"))
+        );
         assert_eq!(report.sources[1].url, parcel_by_span_url("999-999-50001"));
         assert!(
             !report
@@ -1604,10 +2051,9 @@ mod tests {
         .expect_err("no parcel");
 
         match error {
-            Error::NoParcel { address, lat, lon } => {
+            Error::NoParcelInTown { address, town } => {
                 assert_eq!(address, "123 Test Road, Killington, VT");
-                assert_eq!(lat, 43.66);
-                assert_eq!(lon, -72.78);
+                assert_eq!(town, "KILLINGTON");
             }
             other => panic!("unexpected error: {other}"),
         }
@@ -1622,15 +2068,29 @@ mod tests {
                 {"attributes": {"SPAN": "999-999-40003", "E911ADDR": "1 TEST ROAD", "PROPTYPE": "PARCEL"}}
             ]
         });
-        let matches = matching_envelope_candidates(&body, "1");
+        let matches = matching_envelope_candidates(&body, "1", None);
 
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].span, "999-999-40003");
     }
 
     #[test]
+    fn envelope_selection_drops_another_towns_parcel() {
+        let body = json!({
+            "features": [
+                {"attributes": {"SPAN": "999-999-40001", "E911ADDR": "1 TEST ROAD", "TOWN": "WINOOSKI", "PROPTYPE": "PARCEL"}},
+                {"attributes": {"SPAN": "999-999-40002", "E911ADDR": "1 TEST ROAD", "TOWN": "KILLINGTON", "PROPTYPE": "PARCEL"}}
+            ]
+        });
+        let matches = matching_envelope_candidates(&body, "1", Some("KILLINGTON"));
+
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].span, "999-999-40002");
+    }
+
+    #[test]
     fn the_envelope_is_about_150_metres_wide_at_the_latitude() {
-        let url = parcel_envelope_url(43.66, -72.78);
+        let url = parcel_envelope_url(43.66, -72.78, None);
 
         assert!(url.contains("geometryType=esriGeometryEnvelope"));
         assert!(url.contains("where=PROPTYPE%3D%27PARCEL%27"));

@@ -31,6 +31,11 @@ pub enum Error {
     #[error("no parcel matched for {address}: several candidates: {candidates}")]
     NoParcelAmbiguous { address: String, candidates: String },
 
+    #[error(
+        "no parcel matched for {address} in {town}; the resolver will not use a parcel in another town"
+    )]
+    NoParcelInTown { address: String, town: String },
+
     #[error("no offline fixture is registered for address: {0}")]
     NoFixture(String),
 
@@ -79,6 +84,7 @@ impl Error {
             Self::NoParcel { .. }
             | Self::NoParcelNoCoordinates { .. }
             | Self::NoParcelAmbiguous { .. }
+            | Self::NoParcelInTown { .. }
             | Self::NoFixture(_)
             | Self::NoArchive(_)
             | Self::TownGap(_) => 4,

@@ -82,6 +82,34 @@ impl SourceRow {
     }
 }
 
+/// Fold one figure into a row's figure cell. The separator is `; `, and an
+/// identical figure is not repeated.
+fn fold_figure(row: &mut SourceRow, figure: &str) {
+    let figure = figure.trim();
+    if figure.is_empty() {
+        return;
+    }
+    if row.figure.is_empty() {
+        row.figure = figure.to_string();
+        return;
+    }
+    if !row.figure.split("; ").any(|part| part == figure) {
+        row.figure.push_str("; ");
+        row.figure.push_str(figure);
+    }
+}
+
+/// The location a source row points at. A URL is the key; a row with no URL is
+/// a local worksheet, keyed by its source so the worksheet's lines fold into
+/// one row.
+fn source_location(row: &SourceRow) -> String {
+    if row.url.trim().is_empty() {
+        format!("local\u{0}{}", row.source)
+    } else {
+        row.url.clone()
+    }
+}
+
 /// Where the four output files landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportPaths {
@@ -358,6 +386,29 @@ impl ReportData {
         // One row per document the caller named for the tax, last sale, and
         // current deed. Facts that share a page share a row.
         rows.extend(self.town_record_source_rows());
+
+        // The registry names the town's property-card system. The chat cites a
+        // CAMA value only with this page linked, so it is a source row even
+        // when the card itself was not saved.
+        if let Some(sources) = self.town_sources()
+            && !sources.property_cards_url.trim().is_empty()
+        {
+            let span = self
+                .parcel
+                .as_ref()
+                .map(|parcel| parcel.span.as_str())
+                .unwrap_or_default();
+            rows.push(SourceRow::new(
+                "Property record card (CAMA)",
+                if span.is_empty() {
+                    "Property card page".to_string()
+                } else {
+                    format!("Property card for SPAN {span}")
+                },
+                sources.property_cards_url.trim().to_string(),
+                generated_at.clone(),
+            ));
+        }
 
         // One row carries the listing facts. It is present only when the
         // listing page URL was named, so the MLS id and specs stay traceable.
@@ -757,6 +808,24 @@ impl ReportData {
         self.parcel.as_ref().and_then(|parcel| parcel.gl_year)
     }
 
+    /// Write the effective grand list year into the parcel. The registry's
+    /// published year (Montpelier: 2026) wins over VCGI's `GLYEAR`; the raw
+    /// value stays in `parcel.vcgi_gl_year` so the VCGI row is traceable.
+    pub fn apply_effective_grand_list_year(&mut self) {
+        let Some(effective) = self.grand_list_year() else {
+            return;
+        };
+        let Some(parcel) = self.parcel.as_mut() else {
+            return;
+        };
+        let raw = parcel.gl_year;
+        if raw == Some(effective) {
+            return;
+        }
+        parcel.vcgi_gl_year = raw;
+        parcel.gl_year = Some(effective);
+    }
+
     /// Render `records/manifest.csv`. A data set with no staging writes the
     /// header only.
     pub fn records_manifest_csv(&self) -> Result<String> {
@@ -766,30 +835,33 @@ impl ReportData {
         }
     }
 
-    /// Unique source locations, in first-seen order, for the Sources section.
+    /// The pack's source list: one row per URL, in first-seen order, with the
+    /// figures folded into that row. The report's Sources table, `sources.csv`,
+    /// and `data.json` all use this list, so a URL never appears twice. A row
+    /// with no URL is a local worksheet; those fold by source, since the table
+    /// prints the same `local worksheet` label for each.
     pub fn unique_sources(&self) -> Vec<SourceRow> {
-        let mut seen = std::collections::HashSet::new();
-        let mut unique = Vec::new();
+        let mut rows: Vec<SourceRow> = Vec::new();
         for row in self.source_rows() {
-            let key = (
-                row.source.clone(),
-                row.url.clone(),
-                row.retrieved_at.clone(),
-            );
-            if seen.insert(key) {
-                unique.push(row);
+            let key = source_location(&row);
+            match rows
+                .iter_mut()
+                .find(|existing| source_location(existing) == key)
+            {
+                Some(existing) => fold_figure(existing, &row.figure),
+                None => rows.push(row),
             }
         }
-        unique
+        rows
     }
 
-    /// Render `sources.csv`.
+    /// Render `sources.csv`. One row per URL, exactly the Sources table.
     pub fn sources_csv_string(&self) -> Result<String> {
         let mut writer = csv::WriterBuilder::new().from_writer(Vec::new());
         writer
             .write_record(["source", "figure", "url", "retrieved_at"])
             .map_err(csv_error)?;
-        for row in self.source_rows() {
+        for row in self.unique_sources() {
             writer
                 .write_record([&row.source, &row.figure, &row.url, &row.retrieved_at])
                 .map_err(csv_error)?;
@@ -919,7 +991,8 @@ impl ReportData {
         ))
     }
 
-    /// Render `data.json`, including derived source rows.
+    /// Render `data.json`, including the deduped source rows. The parcel
+    /// carries the effective grand list year the rest of the pack states.
     pub fn to_json_pretty(&self) -> std::result::Result<String, serde_json::Error> {
         #[derive(Serialize)]
         struct JsonReport<'a> {
@@ -928,9 +1001,12 @@ impl ReportData {
             sources: Vec<SourceRow>,
         }
 
+        let mut data = self.clone();
+        data.apply_effective_grand_list_year();
+        let sources = data.unique_sources();
         serde_json::to_string_pretty(&JsonReport {
-            data: self,
-            sources: self.source_rows(),
+            data: &data,
+            sources,
         })
     }
 
@@ -2371,6 +2447,7 @@ mod tests {
             improvement_value: Some(200_000),
             total_value: Some(250_000),
             gl_year: Some(2025),
+            vcgi_gl_year: None,
         }
     }
 
@@ -3744,6 +3821,7 @@ mod tests {
             improvement_value: Some(273_000),
             total_value: Some(333_000),
             gl_year: Some(2025),
+            vcgi_gl_year: None,
         });
         data.town = None;
         data.assessor = None;
@@ -4064,6 +4142,83 @@ mod tests {
             "https://www.montpelier-vt.org/DocumentCenter/View/12867"
         );
         assert_eq!(row.source, "Montpelier grand list");
+    }
+
+    #[test]
+    fn data_json_parcel_carries_the_effective_grand_list_year() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+        data.parcel.as_mut().unwrap().gl_year = Some(2025);
+
+        let json: serde_json::Value =
+            serde_json::from_str(&data.to_json_pretty().expect("json")).expect("parse");
+
+        assert_eq!(json["parcel"]["gl_year"], 2026);
+        assert_eq!(json["parcel"]["vcgi_gl_year"], 2025);
+    }
+
+    #[test]
+    fn the_registry_property_card_is_a_cama_source_row() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+
+        let rows = data.source_rows();
+        let cama: Vec<&SourceRow> = rows
+            .iter()
+            .filter(|row| row.source == "Property record card (CAMA)")
+            .collect();
+        assert_eq!(cama.len(), 1);
+        assert_eq!(
+            cama[0].url,
+            "http://montpeliervt.patriotproperties.com/default.asp"
+        );
+        assert_eq!(cama[0].figure, "Property card for SPAN 999-999-10003");
+
+        let csv = data.sources_csv_string().expect("sources csv");
+        assert_eq!(csv.matches("Property record card (CAMA)").count(), 1);
+    }
+
+    #[test]
+    fn sources_csv_has_one_row_per_url_with_its_figures_folded() {
+        let data = data();
+        let csv = data.sources_csv_string().expect("sources csv");
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let mut seen: Vec<String> = Vec::new();
+        let mut parcels = None;
+        for row in reader.records() {
+            let row = row.expect("row");
+            let url = row[2].to_string();
+            if url.is_empty() {
+                continue;
+            }
+            assert!(!seen.contains(&url), "duplicate URL row: {url}");
+            seen.push(url.clone());
+            if url == PARCEL_LAYER {
+                parcels = Some(row);
+            }
+        }
+        let parcels = parcels.expect("a VCGI parcels row");
+        assert_eq!(&parcels[0], "VCGI parcels");
+        for figure in [
+            "SPAN 999-999-10001",
+            "Owner of record SAMPLE OWNER ONE",
+            "Acreage 1",
+            "Total value 250,000",
+            "Grand list year 2025",
+        ] {
+            assert!(
+                parcels[1].contains(figure),
+                "missing {figure} in the folded cell: {}",
+                &parcels[1]
+            );
+        }
+        assert_eq!(
+            seen.len(),
+            data.unique_sources()
+                .iter()
+                .filter(|row| !row.url.is_empty())
+                .count()
+        );
     }
 
     #[test]

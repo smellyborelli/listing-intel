@@ -16,7 +16,12 @@ pub struct Parcel {
     pub land_value: Option<i64>,
     pub improvement_value: Option<i64>,
     pub total_value: Option<i64>,
+    /// The grand list year the pack states: the town registry's published
+    /// year when it has one, otherwise the VCGI `GLYEAR` below.
     pub gl_year: Option<i32>,
+    /// The raw VCGI `GLYEAR`, kept when the registry overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcgi_gl_year: Option<i32>,
 }
 
 /// One property transfer row.

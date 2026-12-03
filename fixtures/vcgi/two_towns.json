@@ -1,0 +1,22 @@
+{
+  "features": [
+    {
+      "attributes": {
+        "SPAN": "999-000-10001",
+        "TOWN": "MONTPELIER",
+        "E911ADDR": "248 TEST LANE",
+        "GLYEAR": 2025,
+        "PROPTYPE": "PARCEL"
+      }
+    },
+    {
+      "attributes": {
+        "SPAN": "999-000-10002",
+        "TOWN": "WINOOSKI",
+        "E911ADDR": "248 TEST LANE",
+        "GLYEAR": 2025,
+        "PROPTYPE": "PARCEL"
+      }
+    }
+  ]
+}

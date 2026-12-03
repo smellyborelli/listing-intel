@@ -829,6 +829,7 @@ mod tests {
             improvement_value: Some(0),
             total_value: Some(0),
             gl_year: Some(2025),
+            vcgi_gl_year: None,
         }
     }
 

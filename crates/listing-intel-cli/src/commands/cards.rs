@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use listing_intel_core::{
     Error, HttpTransport, Parcel, Result, Transfer, VcgiClient, format_span, town_config,
-    town_sources,
+    town_hint, town_sources,
 };
 use serde::Serialize;
 
@@ -52,18 +52,26 @@ pub fn run(args: CardsArgs) -> Result<()> {
     if address.is_empty() {
         return Err(Error::BadInput("--address is empty".to_string()));
     }
+    // `--town` overrides the town in the address; from here on both are the
+    // same hint, so the town-only fallback names the right town.
+    let town = args
+        .town
+        .clone()
+        .filter(|town| !town.trim().is_empty())
+        .or_else(|| town_hint(&address));
 
     let client = VcgiClient::online(HttpTransport::new()?);
-    let cards = match client.parcel(&address, args.town.as_deref()) {
+    let cards = match client.parcel(&address, town.as_deref()) {
         Ok(report) => build_cards(&report.parcel, &report.transfers),
         Err(
             error @ (Error::NoParcel { .. }
             | Error::NoParcelNoCoordinates { .. }
             | Error::NoParcelAmbiguous { .. }
+            | Error::NoParcelInTown { .. }
             | Error::NoFixture(_)),
         ) => {
             eprintln!("warning: {error}");
-            town_only_cards(&address, args.town.as_deref())
+            town_only_cards(&address, town.as_deref())
         }
         Err(error) => return Err(error),
     };
@@ -378,6 +386,7 @@ mod tests {
             improvement_value: Some(200_000),
             total_value: Some(250_000),
             gl_year: Some(2025),
+            vcgi_gl_year: None,
         }
     }
 

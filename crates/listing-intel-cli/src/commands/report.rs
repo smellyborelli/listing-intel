@@ -12,7 +12,8 @@ use listing_intel_core::{
     ZONING_FILE, analyze, analyze_rentals, build_stack, canonical_zip_url, collect_town_text,
     default_cache_dir, default_town_cache_dir, load_active, lookup_town, not_configured_gap,
     parse_assessor_card, parse_deed_paste, parse_permit_page, prepare_records, retrieved_at_today,
-    slug_from_address, supplied_canonical, town_config, transfers_for_span, zip_from_address,
+    slug_from_address, supplied_canonical, title_case_town, town_config, town_hint, town_sources,
+    transfers_for_span, zip_from_address,
 };
 
 use super::cards::WWDOCS_ORIGIN;
@@ -440,9 +441,15 @@ pub fn run(args: ReportArgs) -> Result<()> {
             }
         },
         None => {
+            let town = parcel
+                .as_ref()
+                .map(|parcel| parcel.town.clone())
+                .or_else(|| args.town.clone())
+                .or_else(|| town_hint(&address))
+                .unwrap_or_default();
             gaps.push(ReportGap {
                 section: "Assessor card".to_string(),
-                message: "No VGSI card was supplied.".to_string(),
+                message: assessor_gap(&town),
             });
             None
         }
@@ -492,6 +499,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
         .as_ref()
         .map(|parcel| parcel.town.clone())
         .or_else(|| args.town.clone())
+        .or_else(|| town_hint(&address))
         .unwrap_or_default();
     let coverage = town_config(&town_name);
     let (coverage_from, coverage_thru, deed_source) = match &coverage {
@@ -834,6 +842,34 @@ fn match_note_gap(note: Option<&str>) -> Option<ReportGap> {
     })
 }
 
+/// The Assessor card gap. A registry town names its own assessor and property
+/// card system; "No VGSI card was supplied" is wrong for a city whose cards
+/// live on a Patriot Properties tenant.
+fn assessor_gap(town: &str) -> String {
+    let Some(sources) = town_sources(town) else {
+        return "No VGSI card was supplied.".to_string();
+    };
+    let name = title_case_town(&sources.name);
+    let cards_url = sources.property_cards_url.trim();
+    if !cards_url.is_empty() {
+        return format!(
+            "No property card was supplied. {name} publishes its property cards through the {} at {} ({cards_url}); save the card and pass --assessor-paste.",
+            sources.assessor_label.trim(),
+            sources.property_cards_label.trim()
+        );
+    }
+    let assessor_url = sources.assessor_url.trim();
+    if !assessor_url.is_empty() {
+        return format!(
+            "No property card was supplied. {name} publishes the assessor record at {} ({assessor_url}); save the card and pass --assessor-paste.",
+            sources.assessor_label.trim()
+        );
+    }
+    format!(
+        "No property card was supplied. {name} has no configured assessor page; ask the town lister or assessor for the card."
+    )
+}
+
 fn missing_comps_gap() -> ReportGap {
     ReportGap {
         section: "Comps".to_string(),
@@ -924,6 +960,22 @@ mod tests {
         assert_eq!(gap.section, "Subject");
         assert!(gap.message.contains("confirm the stored address"));
         assert!(match_note_gap(None).is_none());
+    }
+
+    #[test]
+    fn the_assessor_gap_names_the_registry_property_cards() {
+        let message = assessor_gap("MONTPELIER");
+
+        assert!(!message.contains("No VGSI card was supplied"));
+        assert!(message.contains("City assessor"));
+        assert!(message.contains("City property cards"));
+        assert!(message.contains("http://montpeliervt.patriotproperties.com/default.asp"));
+    }
+
+    #[test]
+    fn the_assessor_gap_keeps_the_vgsi_sentence_where_no_registry_entry_exists() {
+        assert_eq!(assessor_gap("KILLINGTON"), "No VGSI card was supplied.");
+        assert_eq!(assessor_gap("EXAMPLE"), "No VGSI card was supplied.");
     }
 
     #[test]
