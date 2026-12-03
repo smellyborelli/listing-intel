@@ -37,7 +37,7 @@ use crate::comps::{ActiveReport, CompsReport};
 use crate::error::{Error, Result};
 use crate::rentals::RentalsReport;
 use crate::sources::fema::FloodReport;
-use crate::sources::vcgi::{PARCEL_LAYER, TRANSFER_LAYER};
+use crate::sources::vcgi::{COUNTIES_URL, PARCEL_LAYER, TRANSFER_LAYER};
 use crate::town::TownRecord;
 use crate::town::assessor::AssessorCard;
 use crate::town::deed::DeedReport;
@@ -238,6 +238,19 @@ impl ReportData {
             }
         }
 
+        if let Some(county) = self
+            .market
+            .as_ref()
+            .and_then(|market| market.county.as_ref())
+        {
+            rows.push(SourceRow::new(
+                "VCGI boundary",
+                format!("County {} ({})", county.name, county.fips),
+                COUNTIES_URL,
+                county.retrieved_at.clone(),
+            ));
+        }
+
         if let Some(town) = &self.town {
             rows.push(SourceRow::new(
                 format!("Killington grand list {}", town.current.year),
@@ -351,7 +364,11 @@ impl ReportData {
             }
         }
 
-        if let Some(deed) = &self.deed {
+        // A deed index that was never queried is not a source. Only a real
+        // query, even one that returned no rows, earns a row.
+        if let Some(deed) = &self.deed
+            && deed.status == crate::town::deed::DeedStatus::Queried
+        {
             let coverage = if deed.coverage_from.is_empty() || deed.coverage_thru.is_empty() {
                 String::new()
             } else {
@@ -360,17 +377,9 @@ impl ReportData {
                     deed.coverage_from, deed.coverage_thru
                 )
             };
-            let figure = match deed.status {
-                crate::town::deed::DeedStatus::Queried => {
-                    format!("Deed index rows {}{coverage}", deed.rows.len())
-                }
-                crate::town::deed::DeedStatus::NotQueried => {
-                    format!("Deed index not queried{coverage}")
-                }
-            };
             rows.push(SourceRow::new(
                 "RECORDhub deed index (paste)",
-                figure,
+                format!("Deed index rows {}{coverage}", deed.rows.len()),
                 "",
                 deed.retrieved_at.clone(),
             ));
@@ -877,13 +886,20 @@ pub(crate) fn market_date(date: &str) -> String {
     }
 }
 
-/// The county named by the `ATNHPIUS` point, when one is present.
-pub(crate) fn market_county(points: &[MarketPoint]) -> Option<String> {
-    points
-        .iter()
-        .find(|point| point.metric.starts_with("ATNHPIUS"))
-        .map(|point| market_county_name(&point.geo).to_string())
-        .filter(|county| !county.is_empty())
+/// The sentence a Sale history section prints when there is no transfer row.
+///
+/// An index that was never queried is not an empty search, so the two states
+/// get different words. The second sentence names the layer that did return
+/// nothing and the source that is still outstanding.
+pub(crate) fn empty_sales_note(data: &ReportData) -> &'static str {
+    let queried_empty = data.deed.as_ref().is_some_and(|deed| {
+        deed.status == crate::town::deed::DeedStatus::Queried && deed.rows.is_empty()
+    });
+    if queried_empty {
+        "No recorded transfers were found in the queried sources."
+    } else {
+        "VCGI's transfer layer returned no rows for this SPAN. The town deed index was not queried."
+    }
 }
 
 /// The human source names behind the points and gaps, joined for prose.
@@ -1766,7 +1782,7 @@ mod tests {
     use crate::sources::fema::{GeoPoint, parse_flood_body};
     use crate::town::assessor::parse_assessor_card;
     use crate::town::deed::{DeedReport, parse_deed_paste};
-    use crate::types::{MarketPoint, Parcel, Transfer};
+    use crate::types::{County, MarketPoint, Parcel, Transfer};
 
     fn parcel() -> Parcel {
         Parcel {
@@ -1808,6 +1824,15 @@ mod tests {
         }
     }
 
+    fn county() -> County {
+        County {
+            name: "Rutland County".to_string(),
+            fips: "50021".to_string(),
+            source_url: COUNTIES_URL.to_string(),
+            retrieved_at: "2026-12-02".to_string(),
+        }
+    }
+
     fn market() -> MarketReport {
         MarketReport {
             zip: "00001".to_string(),
@@ -1823,6 +1848,7 @@ mod tests {
                 vintage: Some("2026-11-16".to_string()),
             }],
             gaps: Vec::new(),
+            county: None,
         }
     }
 
@@ -1885,6 +1911,7 @@ mod tests {
                     message: "no ZORI row for ZIP 05001".to_string(),
                 },
             ],
+            county: Some(county()),
         }
     }
 
@@ -2254,8 +2281,9 @@ mod tests {
     }
 
     #[test]
-    fn a_market_without_a_county_point_omits_the_county_phrase() {
+    fn a_market_without_a_county_omits_the_county_phrase() {
         let mut market = human_market();
+        market.county = None;
         market
             .points
             .retain(|point| !point.metric.starts_with("ATNHPIUS"));
@@ -2269,6 +2297,87 @@ mod tests {
         assert!(!markdown_market_section(&markdown).contains("Rutland County"));
         assert!(html.contains("ZIP 05001. Market data retrieved 2026-12-02."));
         assert!(!html_market_section(&html).contains("Rutland County"));
+    }
+
+    fn chittenden() -> County {
+        County {
+            name: "Chittenden County".to_string(),
+            fips: "50007".to_string(),
+            source_url: COUNTIES_URL.to_string(),
+            retrieved_at: "2026-12-02".to_string(),
+        }
+    }
+
+    /// Answers the two national series and fails the county one, so the batch
+    /// carries a gap named by series id.
+    struct CountySeriesFails;
+
+    impl crate::sources::fred::FredTransport for CountySeriesFails {
+        fn get_text(&self, url: &str) -> crate::Result<String> {
+            if url.contains("ATNHPIUS") {
+                return Err(crate::Error::Http {
+                    status: 500,
+                    url: url.to_string(),
+                });
+            }
+            Ok("observation_date,SERIES\n2026-11-25,7.21\n".to_string())
+        }
+    }
+
+    #[test]
+    fn a_failed_county_series_keeps_the_county_header_and_names_the_series() {
+        let batch =
+            crate::sources::fred::fetch_all(&CountySeriesFails, "2026-12-02", Some(&chittenden()));
+        let mut market = human_market();
+        market.zip = "05408".to_string();
+        market.county = Some(chittenden());
+        market.points = batch.points;
+        market.gaps = batch.gaps;
+        let mut data = human_market_data();
+        data.market = Some(market);
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(
+            markdown.contains("ZIP 05408, Chittenden County. Market data retrieved 2026-12-02.")
+        );
+        assert!(html.contains("ZIP 05408, Chittenden County. Market data retrieved 2026-12-02."));
+        assert!(!markdown.contains("ZIP 05408. Market data"));
+
+        let value: serde_json::Value =
+            serde_json::from_str(&data.to_json_pretty().expect("json")).expect("parse");
+        let gaps = value["market"]["gaps"].as_array().expect("gaps");
+        assert!(
+            gaps.iter().any(|gap| gap["metric"] == "ATNHPIUS50007A"),
+            "the gap does not name the county series"
+        );
+    }
+
+    #[test]
+    fn data_json_carries_the_county_object() {
+        let value: serde_json::Value =
+            serde_json::from_str(&human_market_data().to_json_pretty().expect("json"))
+                .expect("parse");
+
+        assert_eq!(value["market"]["county"]["name"], "Rutland County");
+        assert_eq!(value["market"]["county"]["fips"], "50021");
+        assert_eq!(value["market"]["county"]["source_url"], COUNTIES_URL);
+        assert_eq!(value["market"]["county"]["retrieved_at"], "2026-12-02");
+    }
+
+    #[test]
+    fn the_county_adds_one_vcgi_boundary_source_row() {
+        let rows = human_market_data().source_rows();
+        let boundary: Vec<&SourceRow> = rows
+            .iter()
+            .filter(|row| row.source == "VCGI boundary")
+            .collect();
+
+        assert_eq!(boundary.len(), 1);
+        assert_eq!(boundary[0].figure, "County Rutland County (50021)");
+        assert_eq!(boundary[0].url, COUNTIES_URL);
+        assert_eq!(boundary[0].retrieved_at, "2026-12-02");
     }
 
     #[test]
@@ -2616,6 +2725,157 @@ mod tests {
         assert!(text.contains("TEST BUYER"));
         assert!(text.contains("100/2"));
         assert!(text.contains("MORTGAGE"));
+    }
+
+    #[test]
+    fn an_unqueried_deed_adds_no_source_row() {
+        let mut data = data();
+        data.deed = Some(DeedReport::not_queried(
+            "1980-01-01",
+            "2026-10-07",
+            "Cott RECORDhub (KILLINGTON VT)",
+            "2026-11-30",
+        ));
+
+        assert!(
+            !data
+                .source_rows()
+                .iter()
+                .any(|row| row.source == "RECORDhub deed index (paste)")
+        );
+        let csv = data.sources_csv_string().expect("sources csv");
+        assert!(!csv.contains("RECORDhub deed index"));
+        assert!(!csv.contains("Deed index not queried"));
+        assert!(!markdown::render(&data).contains("Deed index not queried"));
+    }
+
+    #[test]
+    fn a_queried_deed_adds_its_source_row() {
+        let mut data = data();
+        data.deed = Some(DeedReport::queried(
+            deed_fixture(),
+            "1980-01-01",
+            "2026-10-07",
+            "Cott RECORDhub (KILLINGTON VT)",
+            "2026-11-30",
+        ));
+
+        let rows = data.source_rows();
+        let deed_rows: Vec<&SourceRow> = rows
+            .iter()
+            .filter(|row| row.source == "RECORDhub deed index (paste)")
+            .collect();
+
+        assert_eq!(deed_rows.len(), 1);
+        assert_eq!(
+            deed_rows[0].figure,
+            "Deed index rows 2; coverage 1980-01-01 to 2026-10-07"
+        );
+    }
+
+    fn empty_transfers(deed: Option<DeedReport>) -> ReportData {
+        let mut data = data();
+        data.transfers.clear();
+        data.transfers_retrieved_at = Some("2026-11-30".to_string());
+        data.deed = deed;
+        data
+    }
+
+    #[test]
+    fn an_unqueried_deed_does_not_claim_the_parcel_has_no_transfers() {
+        let not_queried = DeedReport::not_queried(
+            "1980-01-01",
+            "2026-10-07",
+            "Cott RECORDhub (KILLINGTON VT)",
+            "2026-11-30",
+        );
+        for deed in [None, Some(not_queried)] {
+            let data = empty_transfers(deed);
+            let markdown = markdown::render(&data);
+            let html = html::render(&data);
+
+            assert!(markdown.contains(
+                "VCGI's transfer layer returned no rows for this SPAN. The town deed index was not queried."
+            ));
+            assert!(!markdown.contains("No recorded transfers were found"));
+            assert!(
+                html.contains("transfer layer returned no rows for this SPAN. The town deed index was not queried.")
+            );
+            assert!(!html.contains("No recorded transfers were found"));
+        }
+    }
+
+    #[test]
+    fn a_queried_empty_deed_says_the_queried_sources_had_nothing() {
+        let data = empty_transfers(Some(DeedReport::queried(
+            Vec::new(),
+            "1980-01-01",
+            "2026-10-07",
+            "Cott RECORDhub (KILLINGTON VT)",
+            "2026-11-30",
+        )));
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("No recorded transfers were found in the queried sources."));
+        assert!(!markdown.contains("town deed index was not queried"));
+        assert!(html.contains("No recorded transfers were found in the queried sources."));
+        assert!(!html.contains("town deed index was not queried"));
+    }
+
+    fn flood_section(report: &str) -> &str {
+        let Some(start) = report.find("## Flood") else {
+            return "";
+        };
+        let rest = &report[start..];
+        let end = rest[8..]
+            .find("\n## ")
+            .map(|offset| offset + 8)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    fn html_flood_section(report: &str) -> &str {
+        const HEAD: &str = "<h2>Flood</h2>";
+        let Some(start) = report.find(HEAD) else {
+            return "";
+        };
+        let after = start + HEAD.len();
+        let end = report[after..]
+            .find("<h2>")
+            .map(|offset| after + offset)
+            .unwrap_or(report.len());
+        &report[start..end]
+    }
+
+    #[test]
+    fn the_flood_table_omits_an_absent_base_flood_elevation() {
+        let markdown = markdown::render(&data());
+        let html = html::render(&data());
+
+        let flood = flood_section(&markdown);
+        assert!(flood.contains("Zone X"), "the flood table lost its zone");
+        assert!(!flood.contains("Base flood elevation"));
+        assert!(!flood.contains("not reported"));
+
+        let flood = html_flood_section(&html);
+        assert!(flood.contains("Zone X"));
+        assert!(!flood.contains("<td>Base flood elevation</td>"));
+        assert!(!flood.contains("not reported"));
+    }
+
+    #[test]
+    fn a_flood_report_with_no_values_omits_the_section() {
+        let mut data = data();
+        if let Some(flood) = data.flood.as_mut() {
+            flood.zone = None;
+            flood.subtype = None;
+            flood.sfha = None;
+            flood.base_flood_elevation = None;
+        }
+
+        assert!(!markdown::render(&data).contains("## Flood"));
+        assert!(!html::render(&data).contains("<h2>Flood</h2>"));
     }
 
     fn town_record() -> crate::town::TownRecord {

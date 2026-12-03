@@ -3,8 +3,8 @@
 use std::fmt::Write as _;
 
 use crate::report::{
-    ParcelLinks, RecordStatus, ReportData, deal_sheet_rows, existing_building, market_area,
-    market_county, market_date, market_metric_label, market_source, market_sources, market_value,
+    ParcelLinks, RecordStatus, ReportData, deal_sheet_rows, empty_sales_note, existing_building,
+    market_area, market_date, market_metric_label, market_source, market_sources, market_value,
     market_yoy, money, money_float, trim_number,
 };
 use crate::town::assessor::AssessorCard;
@@ -810,7 +810,8 @@ fn section_sales(out: &mut String, data: &ReportData) {
     }
     out.push_str("## Sale history\n\n");
     if data.transfers.is_empty() {
-        out.push_str("No recorded transfers were found for the parcel.\n\n");
+        out.push_str(empty_sales_note(data));
+        out.push_str("\n\n");
     } else {
         let date = data
             .transfers_retrieved_at
@@ -1313,12 +1314,12 @@ fn section_market(out: &mut String, data: &ReportData) {
     }
     out.push_str("## Market\n\n");
     let retrieved = market.points[0].retrieved_at.as_str();
-    match market_county(&market.points) {
+    match market.county.as_ref() {
         Some(county) => {
             let _ = writeln!(
                 out,
                 "ZIP {}, {}. Market data retrieved {}.",
-                market.zip, county, retrieved
+                market.zip, county.name, retrieved
             );
         }
         None => {
@@ -1435,50 +1436,48 @@ fn section_flood(out: &mut String, data: &ReportData) {
     if flood.gap.is_some() {
         return;
     }
-    out.push_str("## Flood\n\n");
     let date = flood.retrieved_at.as_str();
-    let rows = vec![
-        vec![
-            "Flood zone".to_string(),
-            flood
-                .zone_label()
-                .unwrap_or_else(|| "not reported".to_string()),
-            "FEMA NFHL".to_string(),
-            date.to_string(),
-        ],
-        vec![
-            "Subtype".to_string(),
-            flood
-                .subtype
-                .clone()
-                .unwrap_or_else(|| "not reported".to_string()),
-            "FEMA NFHL".to_string(),
-            date.to_string(),
-        ],
-        vec![
-            "Special Flood Hazard Area".to_string(),
-            flood
-                .sfha
-                .map(|value| if value { "Yes" } else { "No" }.to_string())
-                .unwrap_or_else(|| "not reported".to_string()),
-            "FEMA NFHL".to_string(),
-            date.to_string(),
-        ],
-        vec![
-            "Base flood elevation".to_string(),
-            flood
-                .base_flood_elevation
-                .map(trim_number)
-                .unwrap_or_else(|| "not reported".to_string()),
-            "FEMA NFHL".to_string(),
-            date.to_string(),
-        ],
-    ];
+    let mut rows = Vec::new();
+    if let Some(zone) = flood.zone_label() {
+        rows.push(flood_row("Flood zone", zone, date));
+    }
+    if let Some(subtype) = &flood.subtype {
+        rows.push(flood_row("Subtype", subtype.clone(), date));
+    }
+    if let Some(sfha) = flood.sfha {
+        rows.push(flood_row(
+            "Special Flood Hazard Area",
+            if sfha { "Yes" } else { "No" }.to_string(),
+            date,
+        ));
+    }
+    if let Some(elevation) = flood.base_flood_elevation {
+        rows.push(flood_row(
+            "Base flood elevation",
+            trim_number(elevation),
+            date,
+        ));
+    }
+    // A table of only "not reported" cells is noise. The gap, when there is
+    // one, already names the missing reading.
+    if rows.is_empty() {
+        return;
+    }
+    out.push_str("## Flood\n\n");
     table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
     if let Some(note) = &flood.sample_note {
         let _ = writeln!(out, "Note: {note}");
     }
     gaps_for(out, data, "Flood");
+}
+
+fn flood_row(label: &str, value: String, date: &str) -> Vec<String> {
+    vec![
+        label.to_string(),
+        value,
+        "FEMA NFHL".to_string(),
+        date.to_string(),
+    ]
 }
 
 fn section_sources(out: &mut String, data: &ReportData) {

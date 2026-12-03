@@ -20,7 +20,9 @@ pub fn run(args: MarketArgs) -> Result<()> {
     let retrieved_at = retrieved_at_today();
 
     let fred_transport = fred::FredHttp::new()?;
-    let fred_batch = fred::fetch_all(&fred_transport, &retrieved_at);
+    // The standalone command has no town, so no county series. The report
+    // command resolves the county from the parcel's town polygon.
+    let fred_batch = fred::fetch_all(&fred_transport, &retrieved_at, None);
 
     let zillow_transport = zillow::ZillowHttp::new()?;
     let zillow_batch = zillow::fetch_all(
@@ -45,6 +47,7 @@ pub fn run(args: MarketArgs) -> Result<()> {
             .chain(zillow_batch.gaps.iter())
             .cloned()
             .collect(),
+        county: None,
     };
 
     if args.json {
@@ -182,6 +185,7 @@ mod tests {
                 geo: "00001".to_string(),
                 message: "no ZORI row for ZIP 00001".to_string(),
             }],
+            county: None,
         };
         let value: serde_json::Value =
             serde_json::from_str(&report.to_json_pretty().unwrap()).unwrap();
@@ -190,7 +194,8 @@ mod tests {
         assert_eq!(value["points"][0]["value"], 7.21);
         assert_eq!(value["points"][0]["vintage"], serde_json::Value::Null);
         assert_eq!(value["gaps"][0]["metric"], "ZORI");
-        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert_eq!(value["county"], serde_json::Value::Null);
+        assert_eq!(value.as_object().unwrap().len(), 4);
     }
 
     #[test]

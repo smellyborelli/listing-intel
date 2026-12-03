@@ -127,6 +127,33 @@ pub fn run(args: ReportArgs) -> Result<()> {
         }),
     }
 
+    // The county comes from the live boundary layers, never a table: the town
+    // polygon carries the county code, and the county polygon carries the name
+    // and FIPS the FRED county series needs. It runs before the market fetch.
+    let mut county = None;
+    if args.offline {
+        gaps.push(ReportGap {
+            section: "Market".to_string(),
+            message: "Offline mode: the county was not looked up from the VCGI boundary layers."
+                .to_string(),
+        });
+    } else if let Some(parcel) = parcel.as_ref() {
+        match parcel_client.county_for_town(&parcel.town) {
+            Ok(Some(found)) => county = Some(found),
+            Ok(None) => gaps.push(ReportGap {
+                section: "Market".to_string(),
+                message: format!(
+                    "No VCGI county polygon matched town {}; the county house price index was skipped.",
+                    parcel.town
+                ),
+            }),
+            Err(error) => gaps.push(ReportGap {
+                section: "Market".to_string(),
+                message: error.to_string(),
+            }),
+        }
+    }
+
     let mut town = None;
     if args.offline && !args.no_town {
         gaps.push(ReportGap {
@@ -286,7 +313,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
         match &zip {
             Some(zip) => {
                 let fred_transport = fred::FredHttp::new()?;
-                let fred_batch = fred::fetch_all(&fred_transport, &generated_at);
+                let fred_batch = fred::fetch_all(&fred_transport, &generated_at, county.as_ref());
                 let zillow_transport = zillow::ZillowHttp::new()?;
                 let zillow_batch = zillow::fetch_all(
                     &zillow_transport,
@@ -309,6 +336,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
                         .chain(zillow_batch.gaps.iter())
                         .cloned()
                         .collect(),
+                    county: county.clone(),
                 })
             }
             None => {

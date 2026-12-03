@@ -2,40 +2,51 @@
 //!
 //! The endpoint returns a two-column CSV: `observation_date,SERIES`. A missing
 //! reading is the literal `.`; it is skipped, never treated as zero. Each series
-//! becomes one [`MarketPoint`] with the latest reading, the reading about twelve
-//! months earlier when present, and the percent change between them.
+//! becomes one [`MarketPoint`] with the latest reading, the reading nearest
+//! twelve months earlier when it is within a month of that date, and the
+//! percent change between them.
 
 use std::time::Duration;
 
-use chrono::{Months, NaiveDate};
+use chrono::NaiveDate;
 
 use crate::error::{Error, Result};
-use crate::types::{MarketGap, MarketPoint};
+use crate::sources::nearest_year_ago;
+use crate::types::{County, MarketGap, MarketPoint};
 
 pub const FRED_ENDPOINT: &str = "https://fred.stlouisfed.org/graph/fredgraph.csv";
 pub const FRED_SOURCE: &str = "fred";
 
-/// The three series the market command reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One FRED series: the id the CSV is keyed by and the area it describes.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FredSeries {
-    pub id: &'static str,
-    pub geo: &'static str,
+    pub id: String,
+    pub geo: String,
 }
 
-pub const SERIES: [FredSeries; 3] = [
-    FredSeries {
-        id: "MORTGAGE30US",
-        geo: "US",
-    },
-    FredSeries {
-        id: "VTSTHPI",
-        geo: "VT",
-    },
-    FredSeries {
-        id: "ATNHPIUS50021A",
-        geo: "Rutland County, VT",
-    },
-];
+/// The series one market run reads: the national mortgage rate and the
+/// statewide house price index always, plus the county index when the parcel's
+/// county was resolved. No county id is hardcoded; the FIPS comes from the
+/// county object.
+pub fn series(county: Option<&County>) -> Vec<FredSeries> {
+    let mut series = vec![
+        FredSeries {
+            id: "MORTGAGE30US".to_string(),
+            geo: "US".to_string(),
+        },
+        FredSeries {
+            id: "VTSTHPI".to_string(),
+            geo: "VT".to_string(),
+        },
+    ];
+    if let Some(county) = county {
+        series.push(FredSeries {
+            id: format!("ATNHPIUS{}A", county.fips),
+            geo: format!("{}, VT", county.name),
+        });
+    }
+    series
+}
 
 /// The keyless CSV URL for one series.
 pub fn series_url(id: &str) -> String {
@@ -147,15 +158,7 @@ pub fn parse_series_csv(
         return Ok(None);
     };
 
-    let prior = latest_date
-        .checked_sub_months(Months::new(12))
-        .and_then(|target| {
-            observations
-                .iter()
-                .copied()
-                .filter(|(date, _)| *date <= target)
-                .max_by_key(|(date, _)| *date)
-        });
+    let prior = nearest_year_ago(&observations, latest_date);
     let yoy_pct = prior.and_then(|(_, prior_value)| percent_change(latest_value, prior_value));
 
     Ok(Some(MarketPoint {
@@ -181,28 +184,32 @@ pub struct FredBatch {
     pub failed: usize,
 }
 
-/// Fetch all three series. One failed series does not stop the others.
-pub fn fetch_all<T: FredTransport>(transport: &T, retrieved_at: &str) -> FredBatch {
+/// Fetch every series for the run. One failed series does not stop the others.
+pub fn fetch_all<T: FredTransport>(
+    transport: &T,
+    retrieved_at: &str,
+    county: Option<&County>,
+) -> FredBatch {
     let mut batch = FredBatch::default();
 
-    for series in SERIES {
+    for entry in series(county) {
         batch.attempted += 1;
-        let url = series_url(series.id);
+        let url = series_url(&entry.id);
         match transport.get_text(&url) {
-            Ok(text) => match parse_series_csv(series.id, series.geo, &url, retrieved_at, &text) {
+            Ok(text) => match parse_series_csv(&entry.id, &entry.geo, &url, retrieved_at, &text) {
                 Ok(Some(point)) => batch.points.push(point),
                 Ok(None) => batch.gaps.push(MarketGap {
                     source: FRED_SOURCE.to_string(),
-                    metric: series.id.to_string(),
-                    geo: series.geo.to_string(),
-                    message: format!("no usable {} observation returned", series.id),
+                    metric: entry.id.clone(),
+                    geo: entry.geo.clone(),
+                    message: format!("no usable {} observation returned", entry.id),
                 }),
                 Err(error) => {
                     batch.failed += 1;
                     batch.gaps.push(MarketGap {
                         source: FRED_SOURCE.to_string(),
-                        metric: series.id.to_string(),
-                        geo: series.geo.to_string(),
+                        metric: entry.id.clone(),
+                        geo: entry.geo.clone(),
                         message: error.to_string(),
                     });
                 }
@@ -211,8 +218,8 @@ pub fn fetch_all<T: FredTransport>(transport: &T, retrieved_at: &str) -> FredBat
                 batch.failed += 1;
                 batch.gaps.push(MarketGap {
                     source: FRED_SOURCE.to_string(),
-                    metric: series.id.to_string(),
-                    geo: series.geo.to_string(),
+                    metric: entry.id.clone(),
+                    geo: entry.geo.clone(),
                     message: error.to_string(),
                 });
             }
@@ -264,6 +271,15 @@ mod tests {
         include_str!("../../../../fixtures/market/fred_mortgage.csv")
     }
 
+    fn county() -> County {
+        County {
+            name: "Chittenden County".to_string(),
+            fips: "50007".to_string(),
+            source_url: "https://example.test/counties".to_string(),
+            retrieved_at: RETRIEVED_AT.to_string(),
+        }
+    }
+
     fn parse(text: &str) -> Option<MarketPoint> {
         parse_series_csv("MORTGAGE30US", "US", MORTGAGE_URL, RETRIEVED_AT, text).unwrap()
     }
@@ -304,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn twelve_month_change_uses_the_latest_reading_on_or_before_target() {
+    fn twelve_month_change_uses_the_reading_nearest_the_target() {
         let text = "observation_date,MORTGAGE30US\n\
             2025-11-20,6.50\n\
             2025-12-31,7.00\n\
@@ -317,6 +333,37 @@ mod tests {
                 .yoy_pct
                 .is_some_and(|value| close(value, 10.923_076_923))
         );
+    }
+
+    #[test]
+    fn the_nearest_week_wins_even_when_it_is_after_the_target() {
+        // Target is 2025-11-25. 2025-11-20 is five days early and 2025-11-26
+        // is one day late; the late reading is the true base.
+        let text = "observation_date,MORTGAGE30US\n\
+            2025-11-20,6.10\n\
+            2025-11-26,6.23\n\
+            2026-11-25,7.21\n";
+        let point = parse(text).expect("point");
+
+        assert_eq!(point.date, "2026-11-25");
+        assert!(
+            point
+                .yoy_pct
+                .is_some_and(|value| close(value, 15.730_337_078_651_672)),
+            "got {:?}",
+            point.yoy_pct
+        );
+    }
+
+    #[test]
+    fn a_reading_more_than_a_month_off_the_target_leaves_yoy_empty() {
+        // 2025-10-20 is 36 days before the 2025-11-25 target: the wrong month.
+        let text = "observation_date,MORTGAGE30US\n\
+            2025-10-20,6.00\n\
+            2026-11-25,7.21\n";
+        let point = parse(text).expect("point");
+
+        assert_eq!(point.yoy_pct, None);
     }
 
     #[test]
@@ -338,6 +385,30 @@ mod tests {
     }
 
     #[test]
+    fn the_series_list_carries_the_resolved_county_id() {
+        let with_county = series(Some(&county()));
+        let ids: Vec<&str> = with_county
+            .iter()
+            .map(|series| series.id.as_str())
+            .collect();
+
+        assert_eq!(ids, ["MORTGAGE30US", "VTSTHPI", "ATNHPIUS50007A"]);
+        assert_eq!(with_county[2].geo, "Chittenden County, VT");
+        assert_eq!(
+            series_url(&with_county[2].id),
+            "https://fred.stlouisfed.org/graph/fredgraph.csv?id=ATNHPIUS50007A"
+        );
+    }
+
+    #[test]
+    fn no_county_means_only_the_national_and_state_series() {
+        let ids: Vec<String> = series(None).into_iter().map(|series| series.id).collect();
+
+        assert_eq!(ids, ["MORTGAGE30US", "VTSTHPI"]);
+        assert!(ids.iter().all(|id| !id.starts_with("ATNHPIUS")));
+    }
+
+    #[test]
     #[ignore = "live network"]
     fn live_mortgage_series_returns_a_parseable_point() {
         let transport = FredHttp::new().expect("client");
@@ -355,9 +426,9 @@ mod tests {
 
     #[test]
     #[ignore = "live network"]
-    fn live_all_three_series_return_points() {
+    fn live_all_series_for_a_county_return_points() {
         let transport = FredHttp::new().expect("client");
-        let batch = fetch_all(&transport, RETRIEVED_AT);
+        let batch = fetch_all(&transport, RETRIEVED_AT, Some(&county()));
 
         assert_eq!(batch.attempted, 3);
         assert_eq!(batch.failed, 0);

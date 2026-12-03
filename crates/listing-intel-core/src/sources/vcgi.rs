@@ -8,11 +8,13 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::town::configured_town_names;
-use crate::types::{Parcel, ParcelReport, SourceRef, Transfer};
+use crate::types::{County, Parcel, ParcelReport, SourceRef, Transfer};
 
 pub const PARCEL_LAYER: &str = "https://services1.arcgis.com/BkFxaEFNwHqX3tAw/arcgis/rest/services/FS_VCGI_VTPARCELS_WM_NOCACHE_v2/FeatureServer/1/query";
 pub const E911_LAYER: &str = "https://services1.arcgis.com/BkFxaEFNwHqX3tAw/arcgis/rest/services/FS_VCGI_OPENDATA_Emergency_ESITE_point_SP_v1/FeatureServer/0/query";
 pub const TRANSFER_LAYER: &str = "https://services1.arcgis.com/BkFxaEFNwHqX3tAw/arcgis/rest/services/FS_VCGI_OPENDATA_Cadastral_PTTR_point_WM_v1_view/FeatureServer/0/query";
+pub const TOWNS_URL: &str = "https://services1.arcgis.com/BkFxaEFNwHqX3tAw/arcgis/rest/services/FS_VCGI_OPENDATA_Boundary_BNDHASH_poly_towns_SP_v1/FeatureServer/0/query";
+pub const COUNTIES_URL: &str = "https://services1.arcgis.com/BkFxaEFNwHqX3tAw/arcgis/rest/services/FS_VCGI_OPENDATA_Boundary_BNDHASH_poly_counties_SP_v1/FeatureServer/0/query";
 pub const CENSUS_GEOCODER: &str =
     "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress";
 
@@ -131,6 +133,35 @@ impl<T: Transport> VcgiClient<T> {
             Some(dir) => self.parcel_offline(address, dir),
             None => self.parcel_online(address, town),
         }
+    }
+
+    /// Resolve the Vermont county a town sits in, from the live VCGI boundary
+    /// layers. No table of counties is kept: the town polygon carries `CNTY`,
+    /// and the county polygon carries the name and five-digit FIPS.
+    ///
+    /// `Ok(None)` means the town polygon or the county row was absent. An
+    /// HTTP error or a response that no longer carries the contract fields is
+    /// an error, never a guessed county.
+    pub fn county_for_town(&self, town: &str) -> Result<Option<County>> {
+        let town = normalize_town(town);
+        if town.is_empty() {
+            return Ok(None);
+        }
+        let towns_url = town_county_url(&town);
+        let towns_body = self.get(&towns_url)?;
+        let Some(cnty) = town_cnty_code(&towns_body, &towns_url)? else {
+            return Ok(None);
+        };
+        let counties_body = self.get(&county_lookup_url(cnty))?;
+        let Some((cnty_name, fips)) = county_attributes(&counties_body, cnty) else {
+            return Ok(None);
+        };
+        Ok(Some(County {
+            name: county_name(&cnty_name),
+            fips,
+            source_url: COUNTIES_URL.to_string(),
+            retrieved_at: self.retrieved_at.clone(),
+        }))
     }
 
     fn get(&self, url: &str) -> Result<Value> {
@@ -700,6 +731,100 @@ fn census_lookup_url(address: &str) -> String {
             ("format", "json"),
         ],
     )
+}
+
+/// The town polygon query: which county code does this town sit in?
+fn town_county_url(town: &str) -> String {
+    let clause = format!("TOWNNAME='{}'", sql_escape(town));
+    build_url(
+        TOWNS_URL,
+        &[
+            ("where", clause.as_str()),
+            ("outFields", "TOWNNAME,CNTY,TOWNGEOID"),
+            ("returnGeometry", "false"),
+            ("f", "json"),
+        ],
+    )
+}
+
+/// The county polygon query by county code.
+fn county_lookup_url(cnty: i64) -> String {
+    let clause = format!("CNTY={cnty}");
+    build_url(
+        COUNTIES_URL,
+        &[
+            ("where", clause.as_str()),
+            ("outFields", "CNTY,CNTYNAME,CNTYGEOID"),
+            ("returnGeometry", "false"),
+            ("f", "json"),
+        ],
+    )
+}
+
+/// The `CNTY` code on the first town polygon. No features is `Ok(None)`; a
+/// feature without the contract field is a parse error.
+fn town_cnty_code(body: &Value, url: &str) -> Result<Option<i64>> {
+    let Some(attrs) = first_attributes(body) else {
+        return Ok(None);
+    };
+    let Some(cnty) = int_field(attrs, "CNTY") else {
+        return Err(Error::BadResponse {
+            url: url.to_string(),
+            message: "town polygon carries no CNTY attribute".to_string(),
+        });
+    };
+    Ok(Some(cnty))
+}
+
+/// The `CNTYNAME` and `CNTYGEOID` on the first county polygon for `cnty`. A
+/// row that names a different county, or carries no FIPS, is not usable.
+fn county_attributes(body: &Value, cnty: i64) -> Option<(String, String)> {
+    let attrs = first_attributes(body)?;
+    if int_field(attrs, "CNTY") != Some(cnty) {
+        return None;
+    }
+    let name = string_field(attrs, "CNTYNAME")?;
+    let fips = geoid_field(attrs, "CNTYGEOID")?;
+    Some((name, fips))
+}
+
+fn first_attributes(body: &Value) -> Option<&Value> {
+    body.get("features")?.as_array()?.first()?.get("attributes")
+}
+
+/// A county name in the shape people read: `CHITTENDEN` becomes
+/// `Chittenden County`, `GRAND ISLE` becomes `Grand Isle County`.
+fn county_name(raw: &str) -> String {
+    let base = raw.trim();
+    let base = match base.rsplit_once(' ') {
+        Some((head, tail)) if tail.eq_ignore_ascii_case("COUNTY") => head,
+        _ => base,
+    };
+    let named: Vec<String> = base
+        .split_whitespace()
+        .map(|word| {
+            let lower = word.to_lowercase();
+            let mut characters = lower.chars();
+            match characters.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    format!("{} County", named.join(" "))
+}
+
+/// A string or numeric field as text: `CNTYGEOID` arrives as `"50007"` on one
+/// layer and `50007` on another.
+fn geoid_field(attrs: &Value, key: &str) -> Option<String> {
+    match attrs.get(key)? {
+        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Value::Number(number) => number
+            .as_i64()
+            .map(|value| value.to_string())
+            .or_else(|| number.as_f64().map(|value| format!("{}", value as i64))),
+        _ => None,
+    }
 }
 
 fn build_url(endpoint: &str, params: &[(&str, &str)]) -> String {
@@ -1383,5 +1508,154 @@ mod tests {
         assert!(url.contains("geometryType=esriGeometryEnvelope"));
         assert!(url.contains("where=PROPTYPE%3D%27PARCEL%27"));
         assert!(url.contains("spatialRel=esriSpatialRelIntersects"));
+    }
+
+    /// The live boundary layers, answered from fixed bodies. Every request is
+    /// checked against the layer it belongs to.
+    struct CountyTransport {
+        fail: bool,
+    }
+
+    impl Transport for CountyTransport {
+        fn get_json(&self, url: &str) -> Result<JsonResponse> {
+            if self.fail {
+                return Err(Error::Http {
+                    status: 500,
+                    url: url.to_string(),
+                });
+            }
+            let body = if url.starts_with(TOWNS_URL) {
+                let town = town_from_query(url);
+                match town.as_deref() {
+                    Some("BURLINGTON") => json!({
+                        "features": [{"attributes": {"TOWNNAME": "BURLINGTON", "CNTY": 7, "TOWNGEOID": "50007"}}]
+                    }),
+                    Some("SAINT JOHNSBURY") => json!({
+                        "features": [{"attributes": {"TOWNNAME": "SAINT JOHNSBURY", "CNTY": 5, "TOWNGEOID": "50005"}}]
+                    }),
+                    Some("KILLINGTON") => json!({
+                        "features": [{"attributes": {"TOWNNAME": "KILLINGTON", "CNTY": 21, "TOWNGEOID": "50021"}}]
+                    }),
+                    _ => json!({"features": []}),
+                }
+            } else if url.starts_with(COUNTIES_URL) {
+                match county_from_query(url).as_deref() {
+                    Some("7") => json!({
+                        "features": [{"attributes": {"CNTY": 7, "CNTYNAME": "CHITTENDEN", "CNTYGEOID": "50007"}}]
+                    }),
+                    Some("5") => json!({
+                        "features": [{"attributes": {"CNTY": 5, "CNTYNAME": "CALEDONIA", "CNTYGEOID": "50005"}}]
+                    }),
+                    Some("21") => json!({
+                        "features": [{"attributes": {"CNTY": 21, "CNTYNAME": "RUTLAND", "CNTYGEOID": 50021}}]
+                    }),
+                    _ => json!({"features": []}),
+                }
+            } else {
+                json!({"features": []})
+            };
+            Ok(JsonResponse { status: 200, body })
+        }
+    }
+
+    /// The town name inside the percent-encoded `TOWNNAME='...'` clause.
+    fn town_from_query(url: &str) -> Option<String> {
+        let start = url.find("TOWNNAME%3D%27")? + "TOWNNAME%3D%27".len();
+        let rest = &url[start..];
+        let end = rest.find("%27")?;
+        Some(rest[..end].replace("%20", " "))
+    }
+
+    fn county_from_query(url: &str) -> Option<String> {
+        let start = url.find("where=CNTY%3D")? + "where=CNTY%3D".len();
+        let rest = &url[start..];
+        let end = rest.find('&').unwrap_or(rest.len());
+        Some(rest[..end].to_string())
+    }
+
+    fn county_client(fail: bool) -> VcgiClient<CountyTransport> {
+        VcgiClient::online(CountyTransport { fail })
+    }
+
+    #[test]
+    fn burlington_resolves_to_chittenden_from_the_boundary_layers() {
+        let county = county_client(false)
+            .county_for_town("Burlington")
+            .expect("lookup")
+            .expect("county");
+
+        assert_eq!(county.name, "Chittenden County");
+        assert_eq!(county.fips, "50007");
+        assert_eq!(county.source_url, COUNTIES_URL);
+        assert!(!county.retrieved_at.is_empty());
+    }
+
+    #[test]
+    fn saint_johnsbury_resolves_to_caledonia() {
+        let county = county_client(false)
+            .county_for_town("SAINT JOHNSBURY")
+            .expect("lookup")
+            .expect("county");
+
+        assert_eq!(county.name, "Caledonia County");
+        assert_eq!(county.fips, "50005");
+    }
+
+    #[test]
+    fn a_numeric_cntygeoid_keeps_its_five_digits() {
+        let county = county_client(false)
+            .county_for_town("Killington")
+            .expect("lookup")
+            .expect("county");
+
+        assert_eq!(county.name, "Rutland County");
+        assert_eq!(county.fips, "50021");
+    }
+
+    #[test]
+    fn a_town_with_no_boundary_feature_is_none_not_a_guess() {
+        assert_eq!(
+            county_client(false)
+                .county_for_town("Nowhere")
+                .expect("lookup"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_failed_county_lookup_is_an_error() {
+        let error = county_client(true)
+            .county_for_town("Burlington")
+            .expect_err("HTTP 500 must not become a county");
+
+        assert!(matches!(error, Error::Http { status: 500, .. }));
+    }
+
+    #[test]
+    fn the_town_query_escapes_a_single_quote() {
+        let url = town_county_url("O'BRIEN");
+
+        assert!(url.starts_with(TOWNS_URL));
+        assert!(url.contains("TOWNNAME%3D%27O%27%27BRIEN%27"));
+    }
+
+    #[test]
+    #[ignore = "live network"]
+    fn live_boundary_layers_match_the_known_counties() {
+        let client = VcgiClient::online(HttpTransport::new().expect("client"));
+
+        for (town, name, fips) in [
+            ("BURLINGTON", "Chittenden County", "50007"),
+            ("SAINT JOHNSBURY", "Caledonia County", "50005"),
+            ("KILLINGTON", "Rutland County", "50021"),
+        ] {
+            let county = client
+                .county_for_town(town)
+                .expect("live lookup")
+                .expect("county");
+            assert_eq!(county.name, name, "{town}");
+            assert_eq!(county.fips, fips, "{town}");
+            assert_eq!(county.source_url, COUNTIES_URL);
+        }
     }
 }

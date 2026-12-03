@@ -2,15 +2,16 @@
 //!
 //! Each file is one row per ZIP and one column per month. The ZIP is read as a
 //! string so a leading zero survives. The latest month with a value is the
-//! reading; the latest month with a value on or before twelve months earlier is
-//! the year-over-year base. A ZIP with no row is a named gap, never a zero.
+//! reading; the month nearest twelve months earlier is the year-over-year base,
+//! and only a month within 31 days of that target counts. A ZIP with no row is
+//! a named gap, never a zero.
 
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, Months, NaiveDate};
+use chrono::{DateTime, NaiveDate};
 
 use crate::error::{Error, Result};
 use crate::types::{MarketGap, MarketPoint};
@@ -191,15 +192,7 @@ pub fn parse_zip_series_reader<R: Read>(reader: R, zip: &str) -> Result<ZipLooku
             .copied()
             .max_by_key(|(date, _)| *date)
             .expect("values is not empty");
-        let prior = latest_date
-            .checked_sub_months(Months::new(12))
-            .and_then(|target| {
-                values
-                    .iter()
-                    .copied()
-                    .filter(|(date, _)| *date <= target)
-                    .max_by_key(|(date, _)| *date)
-            });
+        let prior = crate::sources::nearest_year_ago(&values, latest_date);
         let yoy_pct = prior.and_then(|(_, prior_value)| percent_change(latest_value, prior_value));
 
         return Ok(ZipLookup::Found(ZipSeries {
@@ -505,6 +498,35 @@ mod tests {
         assert_eq!(series.prior_date.as_deref(), Some("2025-10-31"));
         assert_eq!(series.prior_value, Some(500_000.0));
         assert!(series.yoy_pct.is_some_and(|value| close(value, 10.25)));
+    }
+
+    #[test]
+    fn the_nearest_month_wins_even_when_it_is_after_the_target() {
+        // Target is 2025-11-25; the 2025-11-26 column is one day late.
+        let csv = "RegionName,2025-11-20,2025-11-26,2026-11-25\n\
+            00001,610000.0,623000.0,721000.0\n";
+        let series = found(csv, "00001");
+
+        assert_eq!(series.date, "2026-11-25");
+        assert_eq!(series.prior_date.as_deref(), Some("2025-11-26"));
+        assert_eq!(series.prior_value, Some(623_000.0));
+        assert!(
+            series
+                .yoy_pct
+                .is_some_and(|value| close(value, 15.730_337_078_651_672)),
+            "got {:?}",
+            series.yoy_pct
+        );
+    }
+
+    #[test]
+    fn a_month_more_than_a_month_off_the_target_leaves_yoy_empty() {
+        let csv = "RegionName,2025-10-20,2026-11-25\n00001,500000.0,551250.0\n";
+        let series = found(csv, "00001");
+
+        assert_eq!(series.date, "2026-11-25");
+        assert_eq!(series.prior_date, None);
+        assert_eq!(series.yoy_pct, None);
     }
 
     #[test]

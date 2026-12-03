@@ -12,6 +12,30 @@ use crate::sources::vcgi::{DoctorCheck, Transport};
 use crate::sources::zillow::ZillowTransport;
 use crate::town::TownTransport;
 
+/// A year-over-year base counts only when it sits this close to the target
+/// date. A weekly series is one or two days off; a monthly one lands on the
+/// month end. A reading further away belongs to a different year.
+pub(crate) const YOY_TOLERANCE_DAYS: i64 = 31;
+
+/// The observation closest to twelve months before `latest_date`, accepted
+/// only when it sits within [`YOY_TOLERANCE_DAYS`] of that target. When two
+/// readings are equally close, the earlier one wins. The latest reading itself
+/// is never its own base.
+pub(crate) fn nearest_year_ago(
+    observations: &[(chrono::NaiveDate, f64)],
+    latest_date: chrono::NaiveDate,
+) -> Option<(chrono::NaiveDate, f64)> {
+    use chrono::Months;
+
+    let target = latest_date.checked_sub_months(Months::new(12))?;
+    observations
+        .iter()
+        .copied()
+        .filter(|(date, _)| *date != latest_date)
+        .min_by_key(|(date, _)| ((*date - target).num_days().abs(), *date))
+        .filter(|(date, _)| (*date - target).num_days().abs() <= YOY_TOLERANCE_DAYS)
+}
+
 /// Full health check: the three VCGI layers, FEMA, FRED, Zillow, and the two
 /// Killington town pages. The default [`vcgi::doctor`] checks only the three
 /// VCGI layers.

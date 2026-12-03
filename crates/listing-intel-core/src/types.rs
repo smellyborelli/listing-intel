@@ -141,12 +141,31 @@ pub struct MarketGap {
     pub message: String,
 }
 
+/// One Vermont county, as the VCGI boundary layers report it.
+///
+/// `fips` is the five-digit county FIPS code (`CNTYGEOID`), which FRED uses in
+/// the `ATNHPIUS<fips>A` house-price-index series id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct County {
+    /// `Chittenden County`, from the county layer's `CNTYNAME`.
+    pub name: String,
+    /// `50007`, from the county layer's `CNTYGEOID`.
+    pub fips: String,
+    /// The county boundary layer the name and FIPS came from.
+    pub source_url: String,
+    pub retrieved_at: String,
+}
+
 /// The stable JSON object for one market run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarketReport {
     pub zip: String,
     pub points: Vec<MarketPoint>,
     pub gaps: Vec<MarketGap>,
+    /// The county resolved from the parcel town's boundary polygon; `None`
+    /// when no polygon matched or the lookup was skipped.
+    #[serde(default)]
+    pub county: Option<County>,
 }
 
 impl MarketReport {
