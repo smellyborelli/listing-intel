@@ -166,11 +166,12 @@ deal-sheet table.
 
 **<price/status>** · MLS <id> [listing]
 **Specs:** <beds> bd · <baths> ba · <sqft> sqft · built <year> · <acres> ac [listing/pack]
-**Parcel:** SPAN <span> · <owner> · last sale <date> <price> [town/VCGI]
+**Parcel:** SPAN <span> · parcel <id> · <owner> [VCGI]
+**Sale & deed:** last sale <date> <price>, deed <book/page>; current deed <date> <book/page> [town]
 **Assessment & tax:** <assessed> · <annual tax> [town]
 **Flood:** <zone> · SFHA <yes/no> [FEMA]
 **Comps:** <N> sold · median <$> · <$/sqft> · range <$low>–<$high>; <N> active · median list <$> [MLS]
-**Market:** 30-yr <rate>% · ZIP home value <$> (<yoy>) · for-sale <N> (<yoy>) [FRED/Zillow]
+**Market:** <county> HPI <index> (<yoy>) · 30-yr <rate>% · ZIP home value <$> (<yoy>) · for-sale <N> (<yoy>) [FRED/Zillow]
 **Public records:** <N> saved — <permits, plans, deed, town files>; missing rows and the pack's links
 **Gaps:** <the three facts that would most improve the pack>
 ```
@@ -191,6 +192,7 @@ Before the chat answer, check the pack:
 - A source that was not queried is not a negative. Do not write "no recorded
   transfers" when the deed index was not queried.
 - Do not claim a link the pack does not have. Name the gap.
+- When you name a missing $/sqft, say sold $/sqft; the list $/sqft is in the pack.
 - Each town-text excerpt contains the matched owner or address line; drop
   every excerpt that does not.
 - No section is a placeholder; a section with no data is absent.
