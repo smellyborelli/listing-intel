@@ -36,7 +36,13 @@ jobs:
             -output dist/listing-intel-universal-apple-darwin
           lipo -info dist/listing-intel-universal-apple-darwin
           shasum -a 256 dist/listing-intel-universal-apple-darwin > dist/listing-intel-universal-apple-darwin.sha256
-      - name: Create release
-        run: gh release create "$GITHUB_REF_NAME" dist/listing-intel-universal-apple-darwin dist/listing-intel-universal-apple-darwin.sha256 dist/listing-intel-ocr-universal-apple-darwin dist/listing-intel-ocr-universal-apple-darwin.sha256 --generate-notes
+      - name: Create or update release
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME exists; uploading assets"
+          else
+            gh release create "$GITHUB_REF_NAME" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
