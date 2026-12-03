@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 use crate::report::{
     ParcelLinks, RecordStatus, ReportData, deal_sheet_rows, empty_sales_note, existing_building,
     market_area, market_date, market_metric_label, market_source, market_sources, market_value,
-    market_yoy, money, money_float, town_record_sale_line, trim_number,
+    market_yoy, money, money_float, town_class_label, town_class_source, town_record_sale_line,
+    trim_number,
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
@@ -429,7 +430,12 @@ fn section_town(out: &mut String, data: &ReportData) {
         return;
     };
     out.push_str("## Town assessment and tax\n\n");
-    let rows = town_rows(town, &data.generated_at, data.grand_list_year());
+    let rows = town_rows(
+        town,
+        &data.generated_at,
+        data.grand_list_year(),
+        data.parcel_retrieved_at.as_deref(),
+    );
     table(out, &["Field", "Value", "Source", "Retrieved"], &rows);
     if !town.conflicts.is_empty() {
         out.push_str("Conflicts shown, not resolved:\n\n");
@@ -496,6 +502,7 @@ fn town_rows(
     town: &crate::town::TownRecord,
     generated_at: &str,
     grand_list_year: Option<i32>,
+    parcel_retrieved_at: Option<&str>,
 ) -> Vec<Vec<String>> {
     let town_name = title_case_town(&town.town);
     let current_source = format!(
@@ -517,9 +524,19 @@ fn town_rows(
         .map(|source| source.retrieved_at.as_str())
         .unwrap_or(generated_at);
     let tax_source = "Killington tax rates";
-    let class = match prior.and_then(|row| row.cat) {
-        Some(cat) => format!("{} (CAT {cat})", town.class),
-        None => town.class.clone(),
+    let class = town_class_label(town);
+    let class_source = town_class_source(town).unwrap_or(tax_source);
+    let class_date = if town.homestead_declared.is_some() {
+        parcel_retrieved_at.unwrap_or(generated_at)
+    } else if town.prior.as_ref().and_then(|row| row.cat).is_some() {
+        prior_date
+    } else {
+        tax_date
+    };
+    let class_row = if town.homestead_declared.is_some() {
+        "Class used (HSDECL)"
+    } else {
+        "Class used (prior CAT)"
     };
     let resident_label = format!("FY{} rate, resident", town.rates.fy);
     let nonresident_label = format!("FY{} rate, non-resident", town.rates.fy);
@@ -606,7 +623,7 @@ fn town_rows(
             tax_source,
             tax_date,
         ),
-        sourced_row("Class used (prior CAT)", &class, tax_source, tax_date),
+        sourced_row(class_row, &class, class_source, class_date),
         sourced_row(
             "Tax change at that class",
             &town

@@ -19,7 +19,7 @@ pub const CENSUS_GEOCODER: &str =
     "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress";
 
 const PARCEL_FIELDS: &str =
-    "SPAN,PARCID,TOWN,E911ADDR,ACRESGL,LAND_LV,IMPRV_LV,GLYEAR,OWNER1,OWNER2,PROPTYPE";
+    "SPAN,PARCID,TOWN,E911ADDR,ACRESGL,LAND_LV,IMPRV_LV,GLYEAR,OWNER1,OWNER2,PROPTYPE,HSDECL";
 const E911_FIELDS: &str = "SPAN,PRIMARYADDRESS,TOWNNAME";
 const TRANSFER_FIELDS: &str =
     "span,closeDate,ValPdOrTrn,TownBkNum,TownPgNum,prTxEx,TownGlCat,landSize,TownGlValu";
@@ -1049,6 +1049,7 @@ fn parse_parcel_attributes(attrs: &Value) -> Option<Parcel> {
         town: string_field(attrs, "TOWN").unwrap_or_default(),
         address: string_field(attrs, "E911ADDR").unwrap_or_default(),
         owner: owner_field(attrs),
+        homestead_declared: homestead_declared_field(attrs),
         acres: f64_field(attrs, "ACRESGL"),
         land_value,
         improvement_value,
@@ -1286,7 +1287,7 @@ fn parse_census_location(body: &Value) -> Option<CensusLocation> {
     Some(CensusLocation { lat, lon, city })
 }
 
-fn parse_transfers_body(body: &Value) -> Vec<Transfer> {
+pub(crate) fn parse_transfers_body(body: &Value) -> Vec<Transfer> {
     body.get("features")
         .and_then(Value::as_array)
         .map(|features| features.iter().filter_map(parse_transfer_feature).collect())
@@ -1369,6 +1370,21 @@ fn string_field(attrs: &Value, key: &str) -> Option<String> {
         None
     } else {
         Some(value.to_string())
+    }
+}
+
+/// VCGI's `HSDECL` flag as a boolean. Only an explicit `Y`/`N` counts; a blank
+/// or unknown value stays `None`, so the caller can fall back to the prior CAT.
+fn homestead_declared_field(attrs: &Value) -> Option<bool> {
+    match attrs.get("HSDECL")? {
+        Value::Bool(value) => Some(*value),
+        Value::Number(number) => number.as_i64().map(|value| value != 0),
+        Value::String(text) => match text.trim().to_ascii_uppercase().as_str() {
+            "Y" | "YES" | "TRUE" | "1" => Some(true),
+            "N" | "NO" | "FALSE" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1498,6 +1514,34 @@ mod tests {
                 .unwrap_or_default()
                 .contains("SAMPLE OWNER TWO")
         );
+    }
+
+    #[test]
+    fn a_homestead_declaration_is_read_from_the_parcel_layer() {
+        assert!(PARCEL_FIELDS.contains("HSDECL"));
+
+        let body = read_json(&fixture_dir().join("homestead_parcel.json")).unwrap();
+        let parcel = parse_parcel_body(&body).expect("homestead parcel");
+        assert_eq!(parcel.span, "999-999-10009");
+        assert_eq!(parcel.homestead_declared, Some(true));
+
+        let body = read_json(&fixture_dir().join("sample_parcel.json")).unwrap();
+        let parcel = parse_parcel_body(&body).expect("sample parcel");
+        assert_eq!(parcel.homestead_declared, None);
+    }
+
+    #[test]
+    fn a_sale_and_an_exempt_transfer_keep_their_price_and_exemption() {
+        let body = read_json(&fixture_dir().join("sale_and_transfer.json")).unwrap();
+        let transfers = parse_transfers_body(&body);
+
+        assert_eq!(transfers.len(), 2);
+        assert_eq!(transfers[0].close_date.as_deref(), Some("2015-04-10"));
+        assert_eq!(transfers[0].price, Some(318_000.0));
+        assert_eq!(transfers[0].exemption.as_deref(), Some("00"));
+        assert_eq!(transfers[1].close_date.as_deref(), Some("2022-09-15"));
+        assert_eq!(transfers[1].price, Some(0.0));
+        assert_eq!(transfers[1].exemption.as_deref(), Some("19"));
     }
 
     #[test]

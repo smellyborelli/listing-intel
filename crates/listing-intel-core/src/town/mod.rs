@@ -156,6 +156,12 @@ pub struct TownRecord {
     pub town: String,
     pub current: GrandListRow,
     pub prior: Option<GrandListRow>,
+    /// VCGI's `HSDECL` flag for the subject: `Some(true)` is a homestead
+    /// declaration, `Some(false)` an explicit non-homestead parcel, and `None`
+    /// when the layer did not report it. The class below was read from it when
+    /// present; otherwise the prior grand list's CAT decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homestead_declared: Option<bool>,
     pub rates: TaxRates,
     pub class: String,
     pub resident_estimate: Option<f64>,
@@ -388,11 +394,10 @@ pub fn lookup_town<T: TownTransport>(
         .assessed
         .map(|assessed| tax::annual_estimate(assessed, rates.nonresident));
     let prior_tax = prior.as_ref().and_then(|row| row.total_tax);
-    let class = match prior.as_ref().and_then(|row| row.cat) {
-        Some(1) => "nonresident",
-        Some(2) => "resident",
-        _ => "unknown",
-    }
+    let class = class_for(
+        parcel.homestead_declared,
+        prior.as_ref().and_then(|row| row.cat),
+    )
     .to_string();
     let tax_delta_pct = match class.as_str() {
         "resident" => percent_delta(resident_estimate, prior_tax),
@@ -429,6 +434,7 @@ pub fn lookup_town<T: TownTransport>(
         town: config.name,
         current,
         prior,
+        homestead_declared: parcel.homestead_declared,
         rates,
         class,
         resident_estimate,
@@ -492,6 +498,25 @@ fn house_number(address: &str) -> Option<String> {
         .next()
         .filter(|token| token.chars().all(|character| character.is_ascii_digit()))
         .map(str::to_string)
+}
+
+/// The tax class the annual estimate uses.
+///
+/// VCGI's `HSDECL` is the current-year homestead declaration, so it decides
+/// first: `Y` is the homestead (resident) rate, `N` the non-resident rate. When
+/// the parcel layer does not report the flag, the prior grand list's CAT is the
+/// fallback (CAT 1 nonresident, CAT 2 resident). With neither marker the class
+/// is unknown, and the report shows both estimates.
+fn class_for(homestead_declared: Option<bool>, prior_cat: Option<i64>) -> &'static str {
+    match homestead_declared {
+        Some(true) => "resident",
+        Some(false) => "nonresident",
+        None => match prior_cat {
+            Some(1) => "nonresident",
+            Some(2) => "resident",
+            _ => "unknown",
+        },
+    }
 }
 
 fn percent_delta(current: Option<f64>, prior: Option<f64>) -> Option<f64> {
@@ -824,6 +849,7 @@ mod tests {
             town: "KILLINGTON".to_string(),
             address: address.to_string(),
             owner: Some(owner.to_string()),
+            homestead_declared: None,
             acres: Some(acres),
             land_value: Some(0),
             improvement_value: Some(0),
@@ -990,6 +1016,38 @@ mod tests {
         assert_eq!(record.class, "resident");
         assert_eq!(record.tax_delta_pct, Some(0.0));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_homestead_declared_parcel_uses_the_homestead_rate_over_prior_cat_one() {
+        let dir = cache_dir("homestead-declared");
+        let transport = fake();
+        let mut subject = parcel("999-999-10001", "1 TEST ROAD", "SAMPLE OWNER ONE", 1.0);
+        subject.homestead_declared = Some(true);
+        let record = lookup_town(&transport, "KILLINGTON", &subject, &dir, "2026-12-01")
+            .unwrap()
+            .expect("record");
+
+        // The prior row still says CAT 1 (nonresident); HSDECL=Y is the newer
+        // current-year fact, so the estimate uses the homestead rate.
+        assert_eq!(record.prior.as_ref().unwrap().cat, Some(1));
+        assert_eq!(record.homestead_declared, Some(true));
+        assert_eq!(record.class, "resident");
+        assert_eq!(record.resident_estimate, Some(2_500.0));
+        assert_eq!(record.nonresident_estimate, Some(2_250.0));
+        // $2,500 against the $2,000 resident prior bill is +25.0%; the old
+        // nonresident path produced +12.5%.
+        assert_eq!(record.tax_delta_pct, Some(25.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_class_reads_hsdecl_first_and_falls_back_to_prior_cat() {
+        assert_eq!(class_for(Some(true), Some(1)), "resident");
+        assert_eq!(class_for(Some(false), Some(2)), "nonresident");
+        assert_eq!(class_for(None, Some(1)), "nonresident");
+        assert_eq!(class_for(None, Some(2)), "resident");
+        assert_eq!(class_for(None, None), "unknown");
     }
 
     #[test]

@@ -1,0 +1,30 @@
+{
+  "features": [
+    {
+      "attributes": {
+        "span": "99999910009",
+        "closeDate": 1428624000000,
+        "ValPdOrTrn": 318000,
+        "TownBkNum": "321",
+        "TownPgNum": "77",
+        "prTxEx": "00",
+        "TownGlCat": "02",
+        "landSize": 1.5,
+        "TownGlValu": 240000
+      }
+    },
+    {
+      "attributes": {
+        "span": "99999910009",
+        "closeDate": 1663200000000,
+        "ValPdOrTrn": 0,
+        "TownBkNum": "402",
+        "TownPgNum": "9",
+        "prTxEx": "19",
+        "TownGlCat": "02",
+        "landSize": 1.5,
+        "TownGlValu": 240000
+      }
+    }
+  ]
+}

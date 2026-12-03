@@ -1,0 +1,20 @@
+{
+  "features": [
+    {
+      "attributes": {
+        "SPAN": "999-999-10009",
+        "PARCID": "999-9-999-000",
+        "TOWN": "KILLINGTON",
+        "E911ADDR": "9 TEST ROAD",
+        "ACRESGL": 1.5,
+        "LAND_LV": 60000,
+        "IMPRV_LV": 180000,
+        "GLYEAR": 2025,
+        "OWNER1": "SAMPLE OWNER NINE",
+        "OWNER2": null,
+        "PROPTYPE": "PARCEL",
+        "HSDECL": "Y"
+      }
+    }
+  ]
+}

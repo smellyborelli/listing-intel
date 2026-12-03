@@ -89,10 +89,13 @@ contains it and rerun with `--tax`, `--last-sale-date`, `--last-sale-price`,
 Cite the document that carries the fact. Never cite a document as the source of
 a fact it does not contain — including a deed reference in a sales report:
 
-- Last sale: the city or town sales report, not the grand list and not a
-  listing page.
+- Last sale: the latest transfer with consideration (a positive price and no
+  exemption), cited to the city or town sales report, not the grand list and
+  not a listing page.
 - Current deed: the VCGI transfer layer or the land-records index, not the
-  sales report.
+  sales report. A $0 or exempt transfer is a deed, not a sale: keep it in the
+  Sale history table and name its exemption on the `Current deed` row. Never
+  label a $0 or exempt row last sale.
 - Annual tax and its rate: the tax rate card (name its water/sewer/CSO
   composition when the card shows one).
 - Assessed value and owner: the grand list.
@@ -112,6 +115,13 @@ homestead and nonhomestead when the record gives both. The deal sheet row then
 reads `Estimated annual tax`, and the chat says "estimated annual tax", never
 "tax bill". Name the rate composition (water, sewer, CSO) when the rate card
 states it.
+
+Read the parcel's tax class before quoting a rate. VCGI `HSDECL=Y` marks a
+homestead-declared parcel: use the homestead (resident) rate. When `HSDECL` is
+absent, the prior grand-list CAT decides (CAT 1 nonresident, CAT 2 resident).
+Show both estimates only when neither source names the class. The deal sheet
+tax row, the `Tax basis:` line, and the chat must quote the same class and
+rate; never put the nonresident estimate beside a homestead basis.
 
 Pass the estimate's basis with `--tax-basis "<split, rates, benefit charges>"`:
 the homestead/nonhomestead split, each rate, and any water, sewer, CSO, or
@@ -275,6 +285,12 @@ Before the chat answer, check the pack:
   the grand list, CAMA values to the property-card page. The deal sheet agrees
   with the assessor card and grand-list text, and every town-record fact it
   carries has its own `sources.csv` row.
+- The deal sheet last sale is a transfer with consideration and no exemption.
+  A $0 or exempt row is the current deed, named with its exemption; it is
+  never the last sale.
+- The deal sheet tax row, the `Tax basis:` line, and the chat name the same
+  class and rate. `HSDECL=Y` means homestead (resident); the prior CAT is only
+  the fallback when `HSDECL` is absent.
 - The Market header county matches the town's county. Never infer the county
   from the ZIP.
 - A source that was not queried is not a negative. Do not write "no recorded

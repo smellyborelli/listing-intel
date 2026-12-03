@@ -85,7 +85,12 @@ fn print_record(record: &TownRecord) {
         money_option(record.resident_estimate),
         money_option(record.nonresident_estimate)
     );
-    println!("Class from prior CAT: {}", record.class);
+    let class_basis = if record.homestead_declared.is_some() {
+        "HSDECL"
+    } else {
+        "prior CAT"
+    };
+    println!("Class from {class_basis}: {}", record.class);
     println!(
         "Tax change at that class: {}",
         percent_option(record.tax_delta_pct)

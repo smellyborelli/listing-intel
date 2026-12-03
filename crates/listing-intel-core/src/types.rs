@@ -12,6 +12,11 @@ pub struct Parcel {
     pub town: String,
     pub address: String,
     pub owner: Option<String>,
+    /// VCGI's `HSDECL` homestead-declaration flag. `Some(true)` is a
+    /// homestead-declared parcel (`Y`), `Some(false)` an explicit non-homestead
+    /// parcel (`N`), and `None` when the parcel layer did not report the flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homestead_declared: Option<bool>,
     pub acres: Option<f64>,
     pub land_value: Option<i64>,
     pub improvement_value: Option<i64>,

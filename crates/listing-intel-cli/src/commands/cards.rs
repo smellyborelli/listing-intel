@@ -381,6 +381,7 @@ mod tests {
             town: town.to_string(),
             address: "1 TEST ROAD".to_string(),
             owner: Some("SAMPLE OWNER ONE".to_string()),
+            homestead_declared: None,
             acres: Some(1.0),
             land_value: Some(50_000),
             improvement_value: Some(200_000),

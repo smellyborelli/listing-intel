@@ -945,15 +945,24 @@ impl ReportData {
             pieces.push(piece);
         }
 
-        let sale_date = self
-            .requested_last_sale_date
-            .as_deref()
-            .or_else(|| facts.and_then(|facts| facts.last_sale_date.as_deref()))
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let sale_price = self
-            .requested_last_sale_price
-            .or_else(|| facts.and_then(|facts| facts.last_sale_price));
+        let sale_date = if manual_sale_active(self) {
+            self.requested_last_sale_date
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        } else {
+            None
+        }
+        .or_else(|| {
+            facts.and_then(|facts| {
+                facts
+                    .last_sale_date
+                    .as_deref()
+                    .filter(|_| facts.last_sale_price.is_none_or(|price| price > 0))
+            })
+        });
+        let sale_price = positive_sale_price(self.requested_last_sale_price)
+            .or_else(|| facts.and_then(|facts| positive_sale_price(facts.last_sale_price)));
         let sale_figure = match (sale_date, sale_price) {
             (Some(date), Some(price)) => Some(format!("last sale {date} ${}", money(price))),
             (Some(date), None) => Some(format!("last sale {date}")),
@@ -1249,13 +1258,16 @@ pub(crate) fn empty_sales_note(data: &ReportData) -> &'static str {
 /// a different document for the deed, the deed gets its own sentence so the
 /// prose never attributes it to the sales report.
 pub(crate) fn town_record_sale_line(data: &ReportData) -> Option<String> {
+    if !manual_sale_active(data) {
+        return None;
+    }
     let date = data
         .requested_last_sale_date
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())?;
     let mut parts = vec![date.to_string()];
-    if let Some(price) = data.requested_last_sale_price {
+    if let Some(price) = positive_sale_price(data.requested_last_sale_price) {
         parts.push(format!("${}", money(price)));
     }
     let book = data
@@ -1980,21 +1992,64 @@ fn live_deal_tax(data: &ReportData) -> String {
     format!("{tax}; {prior_tax}")
 }
 
+/// The exemption code a transfer carries, when it is a real exemption. The
+/// codes `0`, `00`, a blank, and `none` all mean no exemption.
+fn transfer_exemption(transfer: &Transfer) -> Option<&str> {
+    let code = transfer.exemption.as_deref()?.trim();
+    if code.is_empty()
+        || code.chars().all(|character| character == '0')
+        || code.eq_ignore_ascii_case("none")
+    {
+        None
+    } else {
+        Some(code)
+    }
+}
+
+/// A transfer is a sale only when it reports consideration and carries no
+/// exemption. A $0 or exempt transfer is a deed, not a sale.
+fn is_sale_transfer(transfer: &Transfer) -> bool {
+    transfer.price.is_some_and(|price| price > 0.0) && transfer_exemption(transfer).is_none()
+}
+
+/// The latest transfer with consideration and no exemption, the one the
+/// `Last sale` row may name. The newest transfer of any kind is the current
+/// deed; it may be $0 or exempt.
+fn newest_sale(transfers: &[Transfer]) -> Option<&Transfer> {
+    transfers
+        .iter()
+        .filter(|transfer| is_sale_transfer(transfer))
+        .max_by(|left, right| left.close_date.cmp(&right.close_date))
+}
+
+/// A caller-supplied last-sale price counts only when it is positive
+/// consideration. A $0 row is a transfer, not a sale.
+fn positive_sale_price(price: Option<i64>) -> Option<i64> {
+    price.filter(|price| *price > 0)
+}
+
+/// True when the caller's last-sale flags describe a sale. A $0 price names a
+/// transfer, so its date, price, and deed book/page are ignored.
+fn manual_sale_active(data: &ReportData) -> bool {
+    data.requested_last_sale_price.is_none_or(|price| price > 0)
+}
+
 fn deal_last_sale(data: &ReportData) -> (String, String) {
     // A sale the caller read from the town record is the pack's stated last
-    // sale, unless the transfer layer already carries a newer one. The table
+    // sale, unless the transfer layer already carries a newer sale. The table
     // in Sale history stays as its own source.
-    let manual_date = data
-        .requested_last_sale_date
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let newest = data
-        .transfers
-        .iter()
-        .max_by(|left, right| left.close_date.cmp(&right.close_date));
-    let town_record_sale = town_record_page(data).is_some()
-        && (manual_date.is_some() || data.requested_last_sale_price.is_some());
+    let manual_price = positive_sale_price(data.requested_last_sale_price);
+    let manual_date = if manual_sale_active(data) {
+        data.requested_last_sale_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    } else {
+        None
+    };
+    let newest = newest_sale(&data.transfers);
+    let town_record_sale =
+        town_record_page(data).is_some() && (manual_date.is_some() || manual_price.is_some());
     let newer_transfer = newest.is_some_and(|transfer| match manual_date {
         Some(date) => transfer
             .close_date
@@ -2023,27 +2078,39 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     }
 
     let records = data.records_facts.as_ref();
-    let date = data
-        .requested_last_sale_date
-        .as_deref()
-        .or_else(|| records.and_then(|facts| facts.last_sale_date.as_deref()));
-    let price = data
-        .requested_last_sale_price
-        .or_else(|| records.and_then(|facts| facts.last_sale_price));
-    let book = data
-        .requested_book
-        .as_deref()
-        .or_else(|| records.and_then(|facts| facts.book.as_deref()));
-    let page = data
-        .requested_page
-        .as_deref()
-        .or_else(|| records.and_then(|facts| facts.page.as_deref()));
+    let records_date = records.and_then(|facts| {
+        facts
+            .last_sale_date
+            .as_deref()
+            .filter(|_| facts.last_sale_price.is_none_or(|price| price > 0))
+    });
+    let date = manual_date.or(records_date);
+    let price = manual_price
+        .or_else(|| records.and_then(|facts| positive_sale_price(facts.last_sale_price)));
+    let book = if manual_sale_active(data) {
+        data.requested_book
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    } else {
+        None
+    }
+    .or_else(|| records.and_then(|facts| facts.book.as_deref()));
+    let page = if manual_sale_active(data) {
+        data.requested_page
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    } else {
+        None
+    }
+    .or_else(|| records.and_then(|facts| facts.page.as_deref()));
 
     let mut parts = Vec::new();
     let mut sources = Vec::new();
     if let Some(date) = date {
         parts.push(date.to_string());
-        if data.requested_last_sale_date.is_some() {
+        if manual_date.is_some() {
             sources.push(deal_source(
                 data,
                 data.sale_source_label.as_deref(),
@@ -2061,7 +2128,7 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     }
     if let Some(price) = price {
         parts.push(format!("${}", money(price)));
-        if data.requested_last_sale_price.is_some() {
+        if manual_price.is_some() {
             sources.push(deal_source(
                 data,
                 data.sale_source_label.as_deref(),
@@ -2088,7 +2155,9 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
         // The book/page is a deed fact, not a sales-report fact. Cite the
         // document the caller named for the deed; `deal_sources` folds it into
         // one label when the sale and the deed share a document.
-        let fallback = if data.requested_book.is_some() || data.requested_page.is_some() {
+        let fallback = if manual_sale_active(data)
+            && (data.requested_book.is_some() || data.requested_page.is_some())
+        {
             "requested"
         } else if let Some(records) = records {
             records.last_sale_source()
@@ -2110,7 +2179,9 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
 }
 
 /// The `Current deed` row. It is separate from the last sale: a deed can name
-/// an owner and a book/page the transfer layer never indexed.
+/// an owner and a book/page the transfer layer never indexed, and a $0 or
+/// exempt transfer is the deed, not a sale. Without a caller-named deed the
+/// newest transfer is the current deed.
 fn deal_current_deed(data: &ReportData) -> (String, String) {
     let date = data
         .requested_deed_date
@@ -2127,6 +2198,27 @@ fn deal_current_deed(data: &ReportData) -> (String, String) {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+
+    if date.is_none() && book.is_none() && page.is_none() {
+        let newest = data
+            .transfers
+            .iter()
+            .max_by(|left, right| left.close_date.cmp(&right.close_date));
+        let Some(transfer) = newest else {
+            return (NOT_IN_PACK.to_string(), String::new());
+        };
+        let value = deed_transfer_value(transfer);
+        if value == NOT_IN_PACK {
+            return (value, String::new());
+        }
+        let source = if transfer.source == "ptt" {
+            "Vermont PTT"
+        } else {
+            "VCGI"
+        };
+        return (value, source.to_string());
+    }
+
     let mut parts = Vec::new();
     if let Some(date) = date {
         parts.push(date.to_string());
@@ -2136,6 +2228,14 @@ fn deal_current_deed(data: &ReportData) -> (String, String) {
         (Some(book), None) => parts.push(book.to_string()),
         (None, Some(page)) => parts.push(format!("page {page}")),
         (None, None) => {}
+    }
+    // A matching transfer carries the exemption the deed row must name.
+    let matched = data
+        .transfers
+        .iter()
+        .find(|transfer| deed_matches(transfer, date, book, page));
+    if let Some(exemption) = matched.and_then(transfer_exemption) {
+        parts.push(format!("exemption {exemption}"));
     }
     if parts.is_empty() {
         (NOT_IN_PACK.to_string(), String::new())
@@ -2151,6 +2251,76 @@ fn deal_current_deed(data: &ReportData) -> (String, String) {
             .to_string(),
         )
     }
+}
+
+/// The class the annual estimate uses, with the marker that decided it:
+/// `HSDECL` when the parcel layer carries the homestead declaration, otherwise
+/// the prior grand list's CAT.
+pub(crate) fn town_class_label(town: &TownRecord) -> String {
+    let marker = match town.homestead_declared {
+        Some(true) => Some("HSDECL=Y".to_string()),
+        Some(false) => Some("HSDECL=N".to_string()),
+        None => town
+            .prior
+            .as_ref()
+            .and_then(|row| row.cat)
+            .map(|cat| format!("CAT {cat}")),
+    };
+    match marker {
+        Some(marker) => format!("{} ({marker})", town.class),
+        None => town.class.clone(),
+    }
+}
+
+/// The document the class marker came from: VCGI's `HSDECL`, else the prior
+/// grand list's CAT column. `None` when neither marker exists.
+pub(crate) fn town_class_source(town: &TownRecord) -> Option<&'static str> {
+    if town.homestead_declared.is_some() {
+        Some("VCGI parcels")
+    } else if town.prior.as_ref().and_then(|row| row.cat).is_some() {
+        Some("prior grand list")
+    } else {
+        None
+    }
+}
+
+/// The value cell for a deed read from a transfer: date, book/page, and the
+/// exemption code when the transfer is exempt.
+fn deed_transfer_value(transfer: &Transfer) -> String {
+    let mut parts = Vec::new();
+    if let Some(date) = transfer.close_date.as_deref() {
+        parts.push(date.to_string());
+    }
+    match (&transfer.deed_book, &transfer.deed_page) {
+        (Some(book), Some(page)) => parts.push(format!("{book}/{page}")),
+        (Some(book), None) => parts.push(book.clone()),
+        (None, Some(page)) => parts.push(format!("page {page}")),
+        (None, None) => {}
+    }
+    if let Some(exemption) = transfer_exemption(transfer) {
+        parts.push(format!("exemption {exemption}"));
+    }
+    if parts.is_empty() {
+        NOT_IN_PACK.to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
+fn deed_matches(
+    transfer: &Transfer,
+    date: Option<&str>,
+    book: Option<&str>,
+    page: Option<&str>,
+) -> bool {
+    if let Some(date) = date
+        && transfer.close_date.as_deref() == Some(date)
+    {
+        return true;
+    }
+    book.is_some()
+        && transfer.deed_book.as_deref() == book
+        && page.is_none_or(|page| transfer.deed_page.as_deref() == Some(page))
 }
 
 fn deal_flood(data: &ReportData) -> String {
@@ -2509,6 +2679,7 @@ mod tests {
             town: "KILLINGTON".to_string(),
             address: "1 TEST ROAD".to_string(),
             owner: Some("SAMPLE OWNER ONE".to_string()),
+            homestead_declared: None,
             acres: Some(1.0),
             land_value: Some(50_000),
             improvement_value: Some(200_000),
@@ -2542,6 +2713,15 @@ mod tests {
             sellers: Vec::new(),
             buyers: Vec::new(),
         }
+    }
+
+    fn fixture_transfers(name: &str) -> Vec<Transfer> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/vcgi")
+            .join(name);
+        let text = std::fs::read_to_string(path).expect("transfer fixture");
+        let body: serde_json::Value = serde_json::from_str(&text).expect("transfer json");
+        crate::sources::vcgi::parse_transfers_body(&body)
     }
 
     fn county() -> County {
@@ -3633,6 +3813,7 @@ mod tests {
                 retrieved_at: String::new(),
             },
             prior: None,
+            homestead_declared: None,
             rates: crate::town::tax::TaxRates {
                 fy: 2027,
                 resident: 1.0,
@@ -3885,6 +4066,7 @@ mod tests {
             town: "BURLINGTON".to_string(),
             address: "1 TEST ROAD".to_string(),
             owner: Some("SAMPLE OWNER ONE".to_string()),
+            homestead_declared: None,
             acres: Some(0.15),
             land_value: Some(60_000),
             improvement_value: Some(273_000),
@@ -3958,6 +4140,44 @@ mod tests {
     }
 
     #[test]
+    fn a_homestead_declared_town_quotes_the_homestead_rate_in_the_row_and_basis() {
+        let mut data = data();
+        let mut town = town_record();
+        town.homestead_declared = Some(true);
+        town.class = "resident".to_string();
+        town.rates.resident = 1.65;
+        town.rates.nonresident = 1.40;
+        town.resident_estimate = Some(5_494.50);
+        town.nonresident_estimate = Some(4_662.00);
+        town.prior_tax = Some(4_000.0);
+        data.town = Some(town);
+        data.requested_tax_basis = Some(
+            "homestead $333,000 at 1.6500; nonhomestead at 1.4000; benefit charges none"
+                .to_string(),
+        );
+
+        let rows = deal_sheet_rows(&data);
+        let tax = rows
+            .iter()
+            .find(|row| row[0].starts_with("Annual tax"))
+            .expect("tax row");
+        assert!(
+            tax[1].contains("resident estimate $5,494.50 at rate 1.6500"),
+            "tax row: {}",
+            tax[1]
+        );
+        assert!(
+            !tax[1].contains("1.4000"),
+            "the tax row quoted the nonresident rate"
+        );
+
+        let markdown = markdown::render(&data);
+        assert!(markdown.contains("Tax basis: homestead $333,000 at 1.6500"));
+        assert!(markdown.contains("Class used (HSDECL)"));
+        assert!(markdown.contains("resident (HSDECL=Y)"));
+    }
+
+    #[test]
     fn a_newer_transfer_keeps_the_deal_sale_row_on_the_vcgi_layer() {
         let mut data = town_record_data();
         data.transfers = vec![transfer()];
@@ -3970,6 +4190,95 @@ mod tests {
             .expect("sale row");
         assert_eq!(sale[1], "2020-01-01; $200,000; deed 100/1");
         assert_eq!(sale[2], "VCGI");
+    }
+
+    #[test]
+    fn a_zero_exempt_transfer_is_the_current_deed_not_the_last_sale() {
+        let mut data = town_record_data();
+        data.requested_last_sale_date = None;
+        data.requested_last_sale_price = None;
+        data.requested_book = None;
+        data.requested_page = None;
+        data.requested_deed_date = None;
+        data.requested_deed_book = None;
+        data.requested_deed_page = None;
+        data.transfers = fixture_transfers("sale_and_transfer.json");
+        data.transfers_retrieved_at = Some("2026-11-30".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let row = |prefix: &str| {
+            rows.iter()
+                .find(|row| row[0].starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix} row"))
+        };
+
+        // The 2022 $0 exemption-19 transfer is the current deed; the 2015
+        // consideration transfer is the last sale.
+        let sale = row("Last sale");
+        assert_eq!(sale[1], "2015-04-10; $318,000; deed 321/77");
+        assert_eq!(sale[2], "VCGI");
+
+        let deed = row("Current deed");
+        assert_eq!(deed[1], "2022-09-15; 402/9; exemption 19");
+        assert_eq!(deed[2], "VCGI");
+
+        // Sale history keeps both rows, with each exemption shown.
+        let markdown = markdown::render(&data);
+        assert!(markdown.contains("| 2015-04-10 | $318,000 | 321/77 | 00 | VCGI transfers |"));
+        assert!(markdown.contains("| 2022-09-15 | $0 | 402/9 | 19 | VCGI transfers |"));
+    }
+
+    #[test]
+    fn a_lone_exempt_transfer_is_never_labelled_last_sale() {
+        let mut data = town_record_data();
+        data.requested_last_sale_date = None;
+        data.requested_last_sale_price = None;
+        data.requested_book = None;
+        data.requested_page = None;
+        data.requested_deed_date = None;
+        data.requested_deed_book = None;
+        data.requested_deed_page = None;
+        data.transfers = fixture_transfers("sale_and_transfer.json")
+            .into_iter()
+            .filter(|transfer| transfer.exemption.as_deref() == Some("19"))
+            .collect();
+
+        let rows = deal_sheet_rows(&data);
+        assert!(
+            rows.iter().all(|row| !row[0].starts_with("Last sale")),
+            "a $0 exempt transfer became the last sale"
+        );
+        let deed = rows
+            .iter()
+            .find(|row| row[0].starts_with("Current deed"))
+            .expect("current deed row");
+        assert_eq!(deed[1], "2022-09-15; 402/9; exemption 19");
+    }
+
+    #[test]
+    fn a_zero_manual_last_sale_loses_to_the_consideration_transfer() {
+        let mut data = town_record_data();
+        data.requested_last_sale_date = Some("2022-09-15".to_string());
+        data.requested_last_sale_price = Some(0);
+        data.requested_book = Some("402".to_string());
+        data.requested_page = Some("9".to_string());
+        data.requested_deed_date = None;
+        data.requested_deed_book = None;
+        data.requested_deed_page = None;
+        data.transfers = fixture_transfers("sale_and_transfer.json");
+        data.transfers_retrieved_at = Some("2026-11-30".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let sale = rows
+            .iter()
+            .find(|row| row[0].starts_with("Last sale"))
+            .expect("sale row");
+        assert_eq!(sale[1], "2015-04-10; $318,000; deed 321/77");
+        assert_eq!(sale[2], "VCGI");
+        assert!(
+            !sale[1].contains("402"),
+            "a $0 transfer's deed leaked into the last sale"
+        );
     }
 
     #[test]
