@@ -151,9 +151,11 @@ true; "no sewer" is not.
 
 Pass the property-card note on every run, whether or not you could read the
 card: `--cama-note "<the portal, and what the card shows or why it was not
-read>"`. When the card is unread, the note names the portal and the reason
-(Brattleboro: `AxisGIS property card: session unreadable; the card was not
-read.`), so `## Assessor card (CAMA)` carries the attempt instead of silence.
+read>"`. When the card is unread, the note names the portal and the exact failing
+request you saw (Brattleboro: `AxisGIS property card: the card search API
+returned 403 for this parcel; the card was not read.`), not a visible symptom
+you did not confirm. So `## Assessor card (CAMA)` carries the attempt instead
+of silence.
 Add `--cama-source-url "<the exact card URL>"` when you have it; otherwise the
 registry's card page stands in, and `sources.csv` cites that URL on the
 `Property record card (CAMA)` row. Both facts live in the report; the chat
