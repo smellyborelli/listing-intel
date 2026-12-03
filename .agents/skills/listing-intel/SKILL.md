@@ -55,6 +55,7 @@ cd ~/.agents/skills/listing-intel
 bin/listing-intel report --address "<address>" --desktop \
   [--sqft <living area>] [--list-price <price>] [--year <year>] \
   [--beds <n>] [--baths <n>] [--acres <acres>] \
+  [--listing-url <url>] [--mls-id <id>] \
   [--tax <annual tax>] [--last-sale-date <date>] [--last-sale-price <price>] \
   [--book <book>] [--page <page>] \
   [--town-record-url <url>] [--town-record-label <name>] \
@@ -62,9 +63,14 @@ bin/listing-intel report --address "<address>" --desktop \
 bin/listing-intel cards --address "<address>"
 ```
 
-Pass the listing values the listing page gives (`--sqft`, `--list-price`,
-`--year`, `--beds`, `--baths`, `--acres`). The Build table uses them and prints
-only the known rows.
+When you read the listing page, record the page URL and the MLS id, then pass
+both flags: `--listing-url <url> --mls-id <id>`. Pass the listing values the
+page gives (`--sqft`, `--list-price`, `--year`, `--beds`, `--baths`,
+`--acres`). The Build table uses them and prints only the known rows. The deal
+sheet adds a `Listing: MLS id, list price` row with source `listing` when
+either is present, and `sources.csv` gains one `listing` row with the page URL
+and the same figures, so the row traces inside the pack. Do not pass an empty
+flag.
 
 When the report names a public town record, read it. Copy its annual tax, last
 sale, and current deed, then rerun with `--tax`, `--last-sale-date`,
@@ -177,8 +183,10 @@ deal-sheet table.
 ```
 
 Quote the record file when a town value comes from a saved document. Quote the
-listing when a spec comes from the listing page. If the listing page is not
-available, say so; do not invent price, beds, baths, or square footage.
+listing when a spec comes from the listing page. The MLS id in that first line
+is the id passed with `--mls-id`; `sources.csv` carries it with the listing
+URL, so the id traces to the pack. If the listing page is not available, say
+so; do not invent price, beds, baths, or square footage.
 
 ## Fact check
 

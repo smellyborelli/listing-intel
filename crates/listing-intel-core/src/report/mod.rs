@@ -133,6 +133,12 @@ pub struct ReportData {
     pub requested_beds: Option<f64>,
     #[serde(default)]
     pub requested_baths: Option<f64>,
+    /// The MLS id and listing page URL the caller read the listing facts from.
+    /// They make the `listing` rows traceable inside the pack.
+    #[serde(default)]
+    pub requested_mls_id: Option<String>,
+    #[serde(default)]
+    pub requested_listing_url: Option<String>,
     /// Deal-sheet facts the agent passed on the command line. They carry source
     /// `requested` and fill a row only when no live source supplies it.
     #[serde(default)]
@@ -318,6 +324,12 @@ impl ReportData {
         // One row carries the three facts the caller read from the town
         // record. It is present only when a page was named.
         if let Some(row) = self.town_record_source_row() {
+            rows.push(row);
+        }
+
+        // One row carries the listing facts. It is present only when the
+        // listing page URL was named, so the MLS id and specs stay traceable.
+        if let Some(row) = self.listing_source_row() {
             rows.push(row);
         }
 
@@ -800,6 +812,21 @@ impl ReportData {
         ))
     }
 
+    /// The `sources.csv` row for a listing page the caller supplied.
+    ///
+    /// One row covers the MLS id, list price, and building facts the deal
+    /// sheet takes from that page. It exists only when a URL was given; an
+    /// empty flag adds no row.
+    pub fn listing_source_row(&self) -> Option<SourceRow> {
+        let url = listing_page(self)?;
+        Some(SourceRow::new(
+            "listing",
+            listing_figure(self),
+            url,
+            self.generated_at.clone(),
+        ))
+    }
+
     /// Render `data.json`, including derived source rows.
     pub fn to_json_pretty(&self) -> std::result::Result<String, serde_json::Error> {
         #[derive(Serialize)]
@@ -1113,6 +1140,51 @@ fn town_record_page(data: &ReportData) -> Option<&str> {
         .filter(|url| !url.is_empty())
 }
 
+/// The listing page the caller named, or `None` when the flag was empty.
+fn listing_page(data: &ReportData) -> Option<&str> {
+    data.requested_listing_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+}
+
+/// The MLS id the caller named, or `None` when the flag was empty.
+fn listing_mls_id(data: &ReportData) -> Option<&str> {
+    data.requested_mls_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// The listing figures as one string: the MLS id, the list price, and the
+/// building specs the caller copied from the page. Missing parts are left out.
+fn listing_figure(data: &ReportData) -> String {
+    let mut sections = Vec::new();
+    if let Some(mls) = listing_mls_id(data) {
+        sections.push(format!("MLS {mls}"));
+    }
+    if let Some(price) = data.requested_list_price {
+        sections.push(format!("list price ${}", money(price)));
+    }
+    let mut building = Vec::new();
+    if let Some(beds) = data.requested_beds {
+        building.push(format!("{} bd", trim_number(beds)));
+    }
+    if let Some(baths) = data.requested_baths {
+        building.push(format!("{} ba", trim_number(baths)));
+    }
+    if let Some(sqft) = data.requested_sqft {
+        building.push(format!("{sqft} sqft"));
+    }
+    if let Some(year) = data.requested_year {
+        building.push(format!("built {year}"));
+    }
+    if !building.is_empty() {
+        sections.push(building.join(", "));
+    }
+    sections.join("; ")
+}
+
 /// The source label for a fact the caller read from the town record. It is the
 /// caller's label when a page was named, and `fallback` otherwise.
 fn town_record_source<'a>(data: &'a ReportData, fallback: &'a str) -> &'a str {
@@ -1136,6 +1208,7 @@ pub(crate) fn deal_sheet_rows(data: &ReportData) -> Vec<Vec<String>> {
             "Building: beds, baths, living area, year built",
             deal_building(data),
         ),
+        deal_fact_row("Listing: MLS id, list price", deal_listing(data)),
         deal_fact_row(deal_assessed_label(&assessed.0), assessed),
         deal_fact_row(deal_tax_label(data), deal_tax(data)),
         deal_fact_row(
@@ -1300,6 +1373,23 @@ fn deal_building(data: &ReportData) -> (String, String) {
         data.requested_sqft.map(f64::from),
         data.requested_year,
     );
+    if parts.is_empty() {
+        (NOT_IN_PACK.to_string(), String::new())
+    } else {
+        (parts.join("; "), "listing".to_string())
+    }
+}
+
+/// The listing id and price row. It carries whichever of the two the caller
+/// passed; with neither, the row is omitted like any other unknown value.
+fn deal_listing(data: &ReportData) -> (String, String) {
+    let mut parts = Vec::new();
+    if let Some(mls) = listing_mls_id(data) {
+        parts.push(format!("MLS {mls}"));
+    }
+    if let Some(price) = data.requested_list_price {
+        parts.push(format!("list price ${}", money(price)));
+    }
     if parts.is_empty() {
         (NOT_IN_PACK.to_string(), String::new())
     } else {
@@ -2370,6 +2460,8 @@ mod tests {
             requested_year: None,
             requested_beds: None,
             requested_baths: None,
+            requested_mls_id: None,
+            requested_listing_url: None,
             requested_span: None,
             requested_owner: None,
             requested_acres: None,
@@ -3575,6 +3667,135 @@ mod tests {
         data.town_record_url = Some("   ".to_string());
 
         assert!(data.town_record_source_row().is_none());
+    }
+
+    #[test]
+    fn the_listing_row_carries_the_mls_id_and_list_price() {
+        let mut data = data();
+        data.requested_mls_id = Some("7321456".to_string());
+        data.requested_list_price = Some(275_000);
+
+        let rows = deal_sheet_rows(&data);
+        let listing = rows
+            .iter()
+            .find(|row| row[0].starts_with("Listing"))
+            .expect("listing row");
+        assert_eq!(listing[0], "Listing: MLS id, list price");
+        assert_eq!(listing[1], "MLS 7321456; list price $275,000");
+        assert_eq!(listing[2], "listing");
+    }
+
+    #[test]
+    fn a_listing_row_renders_with_either_value_alone() {
+        let mut only_mls = data();
+        only_mls.requested_mls_id = Some("7321456".to_string());
+        let rows = deal_sheet_rows(&only_mls);
+        let listing = rows
+            .iter()
+            .find(|row| row[0].starts_with("Listing"))
+            .expect("listing row");
+        assert_eq!(listing[1], "MLS 7321456");
+
+        let mut only_price = data();
+        only_price.requested_list_price = Some(275_000);
+        let rows = deal_sheet_rows(&only_price);
+        let listing = rows
+            .iter()
+            .find(|row| row[0].starts_with("Listing"))
+            .expect("listing row");
+        assert_eq!(listing[1], "list price $275,000");
+        assert_eq!(listing[2], "listing");
+    }
+
+    #[test]
+    fn a_pack_without_listing_values_has_no_listing_row() {
+        let mut data = data();
+        data.requested_mls_id = Some("   ".to_string());
+        data.requested_list_price = None;
+
+        assert!(
+            !deal_sheet_rows(&data)
+                .iter()
+                .any(|row| row[0].starts_with("Listing"))
+        );
+    }
+
+    #[test]
+    fn the_listing_page_earns_one_sources_row_with_the_listing_figures() {
+        let mut data = data();
+        data.requested_mls_id = Some("7321456".to_string());
+        data.requested_list_price = Some(275_000);
+        data.requested_beds = Some(3.0);
+        data.requested_baths = Some(2.0);
+        data.requested_sqft = Some(1988);
+        data.requested_year = Some(1969);
+        data.requested_listing_url = Some("https://www.prime.one/property/7321456".to_string());
+
+        let row = data.listing_source_row().expect("listing row");
+        assert_eq!(row.source, "listing");
+        assert_eq!(
+            row.figure,
+            "MLS 7321456; list price $275,000; 3 bd, 2 ba, 1988 sqft, built 1969"
+        );
+        assert_eq!(row.url, "https://www.prime.one/property/7321456");
+        assert_eq!(row.retrieved_at, "2026-11-30");
+
+        let csv = data.sources_csv_string().expect("sources csv");
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let record = reader
+            .records()
+            .map(|row| row.expect("row"))
+            .find(|row| &row[0] == "listing")
+            .expect("listing row");
+        assert_eq!(
+            &record[1],
+            "MLS 7321456; list price $275,000; 3 bd, 2 ba, 1988 sqft, built 1969"
+        );
+        assert_eq!(&record[2], "https://www.prime.one/property/7321456");
+        assert_eq!(&record[3], "2026-11-30");
+    }
+
+    #[test]
+    fn an_empty_listing_url_adds_no_sources_row() {
+        let mut data = data();
+        data.requested_mls_id = Some("7321456".to_string());
+        data.requested_list_price = Some(275_000);
+        data.requested_listing_url = Some("   ".to_string());
+
+        assert!(data.listing_source_row().is_none());
+        assert!(
+            !data
+                .sources_csv_string()
+                .expect("sources csv")
+                .contains("7321456")
+        );
+    }
+
+    #[test]
+    fn a_listing_url_without_facts_still_earns_its_row() {
+        let mut data = data();
+        data.requested_sqft = None;
+        data.requested_listing_url = Some("https://www.prime.one/property/7321456".to_string());
+
+        let row = data.listing_source_row().expect("listing row");
+        assert_eq!(row.source, "listing");
+        assert_eq!(row.figure, "");
+        assert_eq!(row.url, "https://www.prime.one/property/7321456");
+    }
+
+    #[test]
+    fn data_json_exposes_the_requested_listing_fields() {
+        let mut data = data();
+        data.requested_mls_id = Some("7321456".to_string());
+        data.requested_listing_url = Some("https://www.prime.one/property/7321456".to_string());
+
+        let json: serde_json::Value =
+            serde_json::from_str(&data.to_json_pretty().expect("json")).expect("data json");
+        assert_eq!(json["requested_mls_id"], "7321456");
+        assert_eq!(
+            json["requested_listing_url"],
+            "https://www.prime.one/property/7321456"
+        );
     }
 
     #[test]

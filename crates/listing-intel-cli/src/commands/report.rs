@@ -35,6 +35,10 @@ pub struct ReportArgs {
     pub year: Option<i64>,
     pub beds: Option<f64>,
     pub baths: Option<f64>,
+    /// The listing page and MLS id those facts came from. They make the
+    /// listing rows traceable inside the pack.
+    pub listing_url: Option<String>,
+    pub mls_id: Option<String>,
     /// Deal-sheet facts copied from a record or the listing. They fill the
     /// deal sheet with source `requested` when no live source supplies a row.
     pub span: Option<String>,
@@ -633,6 +637,8 @@ pub fn run(args: ReportArgs) -> Result<()> {
         requested_year: args.year,
         requested_beds: args.beds,
         requested_baths: args.baths,
+        requested_mls_id: args.mls_id.clone(),
+        requested_listing_url: args.listing_url.clone(),
         requested_span: args.span.clone(),
         requested_owner: args.owner.clone(),
         requested_acres: args.acres,
@@ -1137,6 +1143,8 @@ set the homestead tax rates at $1.7000 and the non-resident tax rate at $1.9000
             year: None,
             beds: None,
             baths: None,
+            listing_url: None,
+            mls_id: None,
             span: None,
             owner: None,
             acres: None,

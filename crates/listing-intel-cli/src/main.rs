@@ -175,6 +175,12 @@ enum Command {
         /// Bathrooms, copied from the MLS or listing page.
         #[arg(long)]
         baths: Option<f64>,
+        /// The listing page URL the listing facts came from.
+        #[arg(long)]
+        listing_url: Option<String>,
+        /// The MLS id shown on that listing page.
+        #[arg(long)]
+        mls_id: Option<String>,
         /// SPAN, copied from a record when VCGI did not resolve one.
         #[arg(long)]
         span: Option<String>,
@@ -376,6 +382,8 @@ fn run(cli: Cli) -> Result<()> {
             year,
             beds,
             baths,
+            listing_url,
+            mls_id,
             span,
             owner,
             acres,
@@ -420,6 +428,8 @@ fn run(cli: Cli) -> Result<()> {
             year,
             beds,
             baths,
+            listing_url,
+            mls_id,
             span,
             owner,
             acres,
@@ -673,6 +683,10 @@ mod tests {
             "3",
             "--baths",
             "2",
+            "--listing-url",
+            "https://www.prime.one/property/7321456",
+            "--mls-id",
+            "7321456",
         ])
         .expect("listing flags parse");
 
@@ -683,6 +697,8 @@ mod tests {
                 year,
                 beds,
                 baths,
+                listing_url,
+                mls_id,
                 ..
             } => {
                 assert_eq!(sqft, Some(1988));
@@ -690,6 +706,11 @@ mod tests {
                 assert_eq!(year, Some(1969));
                 assert_eq!(beds, Some(3.0));
                 assert_eq!(baths, Some(2.0));
+                assert_eq!(
+                    listing_url.as_deref(),
+                    Some("https://www.prime.one/property/7321456")
+                );
+                assert_eq!(mls_id.as_deref(), Some("7321456"));
             }
             other => panic!("expected report, got {other:?}"),
         }

@@ -24,6 +24,7 @@
 | `listing-intel report --deed-pdf FILE` | Copy a saved RECORDhub index to `records/deed/deed-index.pdf` |
 | `listing-intel report --tax N --last-sale-date D --last-sale-price N` | Put town-record tax and sale facts on the deal sheet |
 | `listing-intel report --town-record-url URL` | Attribute the tax, sale, and deed rows to that town record page |
+| `listing-intel report --listing-url URL --mls-id ID` | Attribute the listing price and building rows to that page and MLS id |
 | `listing-intel report --deed-date D --deed-book B --deed-page P` | Add the current deed row |
 | `listing-intel doctor` | Check the VCGI endpoints, plus all sources with `--full` |
 
@@ -37,6 +38,6 @@ Every pack writes `records/manifest.csv`; an unsupplied canonical record is a
 `missing` row with a save instruction. The Markdown and HTML open with a
 twelve-row deal sheet and carry a Records section with the category table, the
 missing list, and the applicable parcel, permit, deed, and survey links. The
-twelfth deal-sheet row gives the rental count, the median rent, and the median
-rent per square foot from the rental CSV. It reads `not in the pack` when no
-rental CSV was passed.
+listing flags add a `Listing: MLS id, list price` row. The rental row gives the
+rental count, the median rent, and the median rent per square foot from the
+rental CSV. It reads `not in the pack` when no rental CSV was passed.
