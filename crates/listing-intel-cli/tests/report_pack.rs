@@ -162,3 +162,78 @@ fn a_registry_town_pack_names_its_property_card_and_cama_source() {
 
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn the_tax_rate_page_is_the_tax_source_and_the_grand_list_is_not() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let temp = temp_dir("tax-source");
+    let out = temp.join("pack");
+    let grand_list = "https://records.example.test/grand-list-2026";
+    let rates = "https://records.example.test/tax-rates-fy2027";
+
+    let output = Command::new(env!("CARGO_BIN_EXE_listing-intel"))
+        .current_dir(&root)
+        .args([
+            "--offline",
+            "report",
+            "--address",
+            "1 Test Road, Killington, VT 05751",
+            "--town-record-url",
+            grand_list,
+            "--town-record-label",
+            "Killington grand list 2026",
+            "--tax",
+            "8188",
+            "--tax-source-label",
+            "Killington tax rates",
+            "--tax-source-url",
+            rates,
+            "--deed-date",
+            "2012-07-02",
+            "--deed-book",
+            "1180",
+            "--deed-page",
+            "272",
+            "--out",
+        ])
+        .arg(&out)
+        .output()
+        .expect("run report");
+
+    assert!(
+        output.status.success(),
+        "report failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let markdown = std::fs::read_to_string(out.join("report.md")).expect("report.md");
+    assert!(markdown.contains("| Annual tax | $8,188 | Killington tax rates |"));
+
+    let data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("data.json")).expect("data.json"))
+            .expect("parse data.json");
+    assert_eq!(data["tax_source_label"], "Killington tax rates");
+    assert_eq!(data["tax_source_url"], rates);
+
+    let sources = data["sources"].as_array().expect("sources");
+    let tax = sources
+        .iter()
+        .find(|row| row["source"] == "Killington tax rates")
+        .expect("tax source row");
+    assert_eq!(tax["figure"], "Tax $8,188");
+    assert_eq!(tax["url"], rates);
+
+    let grand = sources
+        .iter()
+        .find(|row| row["url"] == grand_list)
+        .expect("grand list row");
+    assert_eq!(grand["source"], "Killington grand list 2026");
+    let figure = grand["figure"].as_str().expect("grand list figure");
+    assert!(figure.contains("current deed"));
+    assert!(
+        !figure.contains("Tax"),
+        "the grand list carried the tax figure"
+    );
+
+    let _ = std::fs::remove_dir_all(&temp);
+}

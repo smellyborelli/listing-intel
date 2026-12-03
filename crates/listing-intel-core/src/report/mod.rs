@@ -1096,6 +1096,125 @@ impl ReportData {
     }
 }
 
+/// The deed book/page a Sale history row shows.
+fn transfer_deed(transfer: &Transfer) -> String {
+    match (&transfer.deed_book, &transfer.deed_page) {
+        (Some(book), Some(page)) => format!("{book}/{page}"),
+        (Some(book), None) => book.clone(),
+        (None, Some(page)) => page.clone(),
+        (None, None) => "not reported".to_string(),
+    }
+}
+
+/// The caller's manual last sale as one Sale history row. A $0 transfer is a
+/// deed, not a sale, so it never supplies a row here. The row names the sale
+/// source and the run date it was read.
+fn manual_sale_history_row(data: &ReportData) -> Option<(Option<String>, Vec<String>)> {
+    let date = manual_sale_date(data);
+    let price = positive_sale_price(data.requested_last_sale_price);
+    if date.is_none() && price.is_none() {
+        return None;
+    }
+    let book = data
+        .requested_book
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let page = data
+        .requested_page
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let deed = match (book, page) {
+        (Some(book), Some(page)) => format!("{book}/{page}"),
+        (Some(book), None) => book.to_string(),
+        (None, Some(page)) => page.to_string(),
+        (None, None) => "not reported".to_string(),
+    };
+    let source = deal_source(
+        data,
+        data.sale_source_label.as_deref(),
+        data.sale_source_url.as_deref(),
+        "requested",
+    );
+    Some((
+        date.map(str::to_string),
+        vec![
+            date.unwrap_or("not reported").to_string(),
+            price
+                .map(|price| format!("${}", money(price)))
+                .unwrap_or_else(|| "not reported".to_string()),
+            deed,
+            "not reported".to_string(),
+            source.to_string(),
+            data.generated_at.clone(),
+        ],
+    ))
+}
+
+/// The Sale history table rows: one per transfer, plus the manual last sale
+/// the caller read from a town record when it is not already a transfer row.
+/// The manual row carries its own source and retrieved date and sits in date
+/// order among the transfer rows.
+pub(crate) fn sale_history_rows(data: &ReportData) -> Vec<Vec<String>> {
+    let transfer_date = data
+        .transfers_retrieved_at
+        .as_deref()
+        .unwrap_or(&data.generated_at);
+    let mut rows: Vec<(Option<String>, Vec<String>)> = data
+        .transfers
+        .iter()
+        .map(|transfer| {
+            let is_ptt = transfer.source == "ptt";
+            (
+                transfer.close_date.clone(),
+                vec![
+                    transfer
+                        .close_date
+                        .clone()
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    transfer
+                        .price
+                        .map(|price| format!("${}", money(price as i64)))
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    transfer_deed(transfer),
+                    transfer
+                        .exemption
+                        .clone()
+                        .unwrap_or_else(|| "not reported".to_string()),
+                    if is_ptt {
+                        "Vermont PTT".to_string()
+                    } else {
+                        "VCGI transfers".to_string()
+                    },
+                    if is_ptt {
+                        data.generated_at.clone()
+                    } else {
+                        transfer_date.to_string()
+                    },
+                ],
+            )
+        })
+        .collect();
+    if let Some((date, cells)) = manual_sale_history_row(data) {
+        let duplicate = rows
+            .iter()
+            .any(|(_, existing)| existing[0] == cells[0] && existing[1] == cells[1]);
+        if !duplicate {
+            let position = rows
+                .iter()
+                .position(|(transfer_date, _)| match (&date, transfer_date) {
+                    (Some(manual), Some(transfer)) => transfer < manual,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                })
+                .unwrap_or(rows.len());
+            rows.insert(position, (date, cells));
+        }
+    }
+    rows.into_iter().map(|(_, cells)| cells).collect()
+}
+
 /// The ZIP is the last five-digit run in the address.
 pub fn zip_from_address(address: &str) -> Option<String> {
     let mut zip = None;
@@ -2034,19 +2153,23 @@ fn manual_sale_active(data: &ReportData) -> bool {
     data.requested_last_sale_price.is_none_or(|price| price > 0)
 }
 
-fn deal_last_sale(data: &ReportData) -> (String, String) {
-    // A sale the caller read from the town record is the pack's stated last
-    // sale, unless the transfer layer already carries a newer sale. The table
-    // in Sale history stays as its own source.
+/// The last-sale date the caller supplied, when its flags describe a sale.
+fn manual_sale_date(data: &ReportData) -> Option<&str> {
+    if !manual_sale_active(data) {
+        return None;
+    }
+    data.requested_last_sale_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// The transfer the Deal sheet's `Last sale` row uses when the transfer layer
+/// wins: the newest consideration sale, unless the caller's town-record sale
+/// is newer or the transfer layer is not the sale's named page.
+fn deal_sale_transfer(data: &ReportData) -> Option<&Transfer> {
     let manual_price = positive_sale_price(data.requested_last_sale_price);
-    let manual_date = if manual_sale_active(data) {
-        data.requested_last_sale_date
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    } else {
-        None
-    };
+    let manual_date = manual_sale_date(data);
     let newest = newest_sale(&data.transfers);
     let town_record_sale =
         town_record_page(data).is_some() && (manual_date.is_some() || manual_price.is_some());
@@ -2060,6 +2183,28 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     if let Some(transfer) = newest
         && (!town_record_sale || newer_transfer)
     {
+        Some(transfer)
+    } else {
+        None
+    }
+}
+
+/// The layer a sale transfer names. A PTT record is not a VCGI record.
+fn sale_transfer_source(transfer: &Transfer) -> &'static str {
+    if transfer.source == "ptt" {
+        "Vermont PTT"
+    } else {
+        "VCGI"
+    }
+}
+
+fn deal_last_sale(data: &ReportData) -> (String, String) {
+    // A sale the caller read from the town record is the pack's stated last
+    // sale, unless the transfer layer already carries a newer sale. The table
+    // in Sale history stays as its own source.
+    let manual_price = positive_sale_price(data.requested_last_sale_price);
+    let manual_date = manual_sale_date(data);
+    if let Some(transfer) = deal_sale_transfer(data) {
         let date = transfer
             .close_date
             .clone()
@@ -2074,7 +2219,10 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
             (None, Some(page)) => format!("deed page {page}"),
             (None, None) => format!("deed {NOT_IN_PACK}"),
         };
-        return (format!("{date}; {price}; {deed}"), "VCGI".to_string());
+        return (
+            format!("{date}; {price}; {deed}"),
+            sale_transfer_source(transfer).to_string(),
+        );
     }
 
     let records = data.records_facts.as_ref();
@@ -2176,6 +2324,39 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     } else {
         (parts.join("; "), deal_sources(&sources))
     }
+}
+
+/// The price the Deal sheet's `Last sale` row shows, with the document that
+/// carries it. The Build `Last sale $/sqft` divides this price; a $0 or exempt
+/// transfer records a deed and never supplies a sale price.
+fn deal_last_sale_price(data: &ReportData) -> Option<(f64, String)> {
+    if let Some(transfer) = deal_sale_transfer(data) {
+        return Some((transfer.price?, sale_transfer_source(transfer).to_string()));
+    }
+    if let Some(price) = positive_sale_price(data.requested_last_sale_price) {
+        return Some((
+            price as f64,
+            deal_source(
+                data,
+                data.sale_source_label.as_deref(),
+                data.sale_source_url.as_deref(),
+                "requested",
+            )
+            .to_string(),
+        ));
+    }
+    let records = data.records_facts.as_ref()?;
+    let price = positive_sale_price(records.last_sale_price)?;
+    Some((
+        price as f64,
+        deal_source(
+            data,
+            data.sale_source_label.as_deref(),
+            data.sale_source_url.as_deref(),
+            records.last_sale_source(),
+        )
+        .to_string(),
+    ))
 }
 
 /// The `Current deed` row. It is separate from the last sale: a deed can name
@@ -2431,7 +2612,7 @@ pub(crate) fn existing_building(data: &ReportData) -> (Vec<Vec<String>>, bool) {
     let year = existing_year(data);
     let beds_baths = existing_beds_baths(data);
     let lot = existing_lot(data);
-    let last_sale_price = existing_last_sale_price(data);
+    let last_sale_price = deal_last_sale_price(data);
     let list_price = existing_list_price(data);
     let last_sale = living_area.and_then(|(area, _)| {
         last_sale_price.map(|(price, source)| (money_float(Some(price / area)), source))
@@ -2462,7 +2643,7 @@ pub(crate) fn existing_building(data: &ReportData) -> (Vec<Vec<String>>, bool) {
         rows.push(item_row("Lot", acre_label(acres), source));
     }
     if let Some((value, source)) = last_sale {
-        rows.push(item_row("Last sale $/sqft", value, source));
+        rows.push(item_row("Last sale $/sqft", value, &source));
     }
     if let Some((value, source)) = list {
         rows.push(item_row("List $/sqft", value, source));
@@ -2564,21 +2745,6 @@ fn existing_lot(data: &ReportData) -> Option<(f64, &'static str)> {
         return Some((acres, "VGSI"));
     }
     data.requested_acres.map(|acres| (acres, "requested"))
-}
-
-fn existing_last_sale_price(data: &ReportData) -> Option<(f64, &'static str)> {
-    let transfer = data
-        .transfers
-        .iter()
-        .filter(|transfer| transfer.price.is_some())
-        .max_by(|left, right| left.close_date.cmp(&right.close_date))?;
-    let price = transfer.price?;
-    let source = if transfer.source == "ptt" {
-        "Vermont PTT"
-    } else {
-        "VCGI"
-    };
-    Some((price, source))
 }
 
 fn existing_list_price(data: &ReportData) -> Option<(f64, &'static str)> {
@@ -4281,6 +4447,141 @@ mod tests {
         );
     }
 
+    /// The Killington rerun shape: a manual 2014 consideration sale read from
+    /// the PTT archive beside VCGI's 2021 $0 exemption-19 transfer.
+    fn killington_rerun_data() -> ReportData {
+        let mut data = town_record_data();
+        data.generated_at = "2026-12-03".to_string();
+        data.requested_last_sale_date = Some("2014-06-12".to_string());
+        data.requested_last_sale_price = Some(245_000);
+        data.requested_book = Some("211".to_string());
+        data.requested_page = Some("45".to_string());
+        data.sale_source_label = Some("PTT archive".to_string());
+        data.sale_source_url = Some("https://example.test/ptt/2014".to_string());
+        data.deed_source_label = Some("VCGI transfers".to_string());
+        data.deed_source_url = Some("https://example.test/vcgi/transfers".to_string());
+        data.requested_deed_date = None;
+        data.requested_deed_book = None;
+        data.requested_deed_page = None;
+
+        let mut exempt = transfer();
+        exempt.close_date = Some("2021-10-15".to_string());
+        exempt.price = Some(0.0);
+        exempt.deed_book = Some("371".to_string());
+        exempt.deed_page = Some("386".to_string());
+        exempt.exemption = Some("19".to_string());
+        exempt.source = "vcgi".to_string();
+        data.transfers = vec![exempt];
+        data.transfers_retrieved_at = Some("2026-12-02".to_string());
+        data
+    }
+
+    fn sale_history_section(report: &str) -> &str {
+        const HEAD: &str = "## Sale history";
+        let start = report.find(HEAD).expect("sale history section");
+        let rest = &report[start..];
+        let end = rest[HEAD.len()..]
+            .find("\n## ")
+            .map(|offset| offset + HEAD.len())
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    #[test]
+    fn the_build_last_sale_uses_the_consideration_sale_not_the_zero_transfer() {
+        let mut data = killington_rerun_data();
+        data.requested_sqft = Some(2190);
+        data.build = None;
+        data.comps = None;
+        data.assessor = None;
+
+        let (rows, present) = existing_building(&data);
+        assert!(present);
+        let row = rows
+            .iter()
+            .find(|row| row[0] == "Last sale $/sqft")
+            .expect("build last sale row");
+        assert_eq!(row[1], "$111.87");
+        assert_eq!(row[2], "PTT archive");
+
+        let markdown = markdown::render(&data);
+        assert!(markdown.contains("| Last sale $/sqft | $111.87 | PTT archive |"));
+        assert!(!build_section(&markdown).contains("$0"));
+    }
+
+    #[test]
+    fn a_zero_exempt_transfer_never_drives_the_build_per_sqft() {
+        let mut data = killington_rerun_data();
+        data.requested_last_sale_date = None;
+        data.requested_last_sale_price = None;
+        data.requested_book = None;
+        data.requested_page = None;
+        data.requested_sqft = Some(2190);
+        data.build = None;
+        data.comps = None;
+        data.assessor = None;
+
+        let (rows, present) = existing_building(&data);
+        assert!(present);
+        assert!(
+            rows.iter().all(|row| row[0] != "Last sale $/sqft"),
+            "the 2021 $0 transfer supplied a build $/sqft"
+        );
+    }
+
+    #[test]
+    fn sale_history_prints_the_manual_sale_as_its_own_row() {
+        let data = killington_rerun_data();
+        let markdown = markdown::render(&data);
+        let section = sale_history_section(&markdown);
+
+        assert!(section.contains(
+            "| 2014-06-12 | $245,000 | 211/45 | not reported | PTT archive | 2026-12-03 |"
+        ));
+        assert!(
+            section.contains("| 2021-10-15 | $0 | 371/386 | 19 | VCGI transfers | 2026-12-02 |")
+        );
+        let transfer_row = section.find("2021-10-15").expect("transfer row");
+        let manual_row = section.find("2014-06-12").expect("manual row");
+        assert!(transfer_row < manual_row, "the newer transfer sorts first");
+
+        let rows = deal_sheet_rows(&data);
+        let sale = rows
+            .iter()
+            .find(|row| row[0].starts_with("Last sale"))
+            .expect("deal sheet sale row");
+        assert_eq!(sale[1], "2014-06-12; $245,000; deed 211/45");
+        assert_eq!(sale[2], "PTT archive; VCGI transfers");
+        let deed = rows
+            .iter()
+            .find(|row| row[0].starts_with("Current deed"))
+            .expect("deal sheet deed row");
+        assert_eq!(deed[1], "2021-10-15; 371/386; exemption 19");
+        assert_eq!(deed[2], "VCGI");
+
+        let html = html::render(&data);
+        assert!(html.contains("<td>PTT archive</td>"));
+        assert!(html.contains("<td>VCGI transfers</td>"));
+        assert!(html.contains("<td>2026-12-03</td>"));
+        assert!(html.contains("<td>2026-12-02</td>"));
+    }
+
+    #[test]
+    fn a_lone_manual_sale_keeps_the_one_record_prose() {
+        let mut data = killington_rerun_data();
+        data.transfers.clear();
+        data.transfers_retrieved_at = None;
+
+        let markdown = markdown::render(&data);
+        let section = sale_history_section(&markdown);
+        assert!(section.contains("PTT archive: 2014-06-12, $245,000"));
+        assert!(
+            section.contains("VCGI's transfer layer returned no rows"),
+            "the empty transfer note is gone"
+        );
+        assert!(!section.contains("| Close date |"));
+    }
+
     #[test]
     fn a_town_record_sale_newer_than_the_transfer_layer_wins_the_row() {
         let mut data = town_record_data();
@@ -4373,6 +4674,55 @@ mod tests {
         assert_eq!(source("Annual tax"), "City rate card");
         assert_eq!(source("Last sale"), "City sales report; VCGI transfers");
         assert_eq!(source("Current deed"), "VCGI transfers");
+    }
+
+    #[test]
+    fn the_tax_rate_page_is_the_tax_source_not_the_grand_list_page() {
+        let mut data = data();
+        let mut town = town_record();
+        town.prior_tax = Some(4_000.0);
+        let mut prior = town.current.clone();
+        prior.year = 2025;
+        prior.assessed = Some(200_000);
+        town.prior = Some(prior);
+        town.assessed_delta_pct = Some(25.0);
+        data.town = Some(town);
+        data.tax_source_label = Some("Killington tax rates".to_string());
+        data.tax_source_url = Some("https://example.test/tax-rates".to_string());
+        data.town_record_url = Some("https://example.test/grand-list".to_string());
+        data.town_record_label = "Killington grand list 2026".to_string();
+
+        let rows = deal_sheet_rows(&data);
+        let source = |prefix: &str| {
+            rows.iter()
+                .find(|row| row[0].starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix} row"))[2]
+                .clone()
+        };
+        assert_eq!(source("Annual tax"), "Killington tax rates");
+        assert_eq!(source("Assessed"), "town grand list");
+        assert_ne!(source("Annual tax"), source("Assessed"));
+
+        // The rate page carries the tax figure; the grand-list page carries
+        // the sale and deed facts, not the tax.
+        let mut record = town_record_data();
+        record.town_record_label = "Killington grand list 2026".to_string();
+        record.town_record_url = Some("https://example.test/grand-list".to_string());
+        record.tax_source_label = Some("Killington tax rates".to_string());
+        record.tax_source_url = Some("https://example.test/tax-rates".to_string());
+
+        let sources = record.town_record_source_rows();
+        let tax = sources
+            .iter()
+            .find(|row| row.source == "Killington tax rates")
+            .expect("tax source row");
+        assert_eq!(tax.figure, "Tax $8,188");
+        assert_eq!(tax.url, "https://example.test/tax-rates");
+        let grand = sources
+            .iter()
+            .find(|row| row.url == "https://example.test/grand-list")
+            .expect("grand list row");
+        assert!(!grand.figure.contains("Tax"));
     }
 
     #[test]

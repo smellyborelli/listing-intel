@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use crate::report::{
     ParcelLinks, RecordStatus, ReportData, deal_sheet_rows, empty_sales_note, existing_building,
     market_area, market_date, market_metric_label, market_source, market_sources, market_value,
-    market_yoy, money, money_float, town_class_label, town_class_source, town_record_sale_line,
-    trim_number,
+    market_yoy, money, money_float, sale_history_rows, town_class_label, town_class_source,
+    town_record_sale_line, trim_number,
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
@@ -943,42 +943,7 @@ fn section_sales(out: &mut String, data: &ReportData) {
         out.push_str(empty_sales_note(data));
         out.push_str("\n\n");
     } else {
-        let date = data
-            .transfers_retrieved_at
-            .as_deref()
-            .unwrap_or(&data.generated_at);
-        let rows: Vec<Vec<String>> = data
-            .transfers
-            .iter()
-            .map(|transfer| {
-                let is_ptt = transfer.source == "ptt";
-                vec![
-                    transfer
-                        .close_date
-                        .clone()
-                        .unwrap_or_else(|| "not reported".to_string()),
-                    transfer
-                        .price
-                        .map(|price| format!("${}", money(price as i64)))
-                        .unwrap_or_else(|| "not reported".to_string()),
-                    deed(transfer),
-                    transfer
-                        .exemption
-                        .clone()
-                        .unwrap_or_else(|| "not reported".to_string()),
-                    if is_ptt {
-                        "Vermont PTT".to_string()
-                    } else {
-                        "VCGI transfers".to_string()
-                    },
-                    if is_ptt {
-                        data.generated_at.clone()
-                    } else {
-                        date.to_string()
-                    },
-                ]
-            })
-            .collect();
+        let rows = sale_history_rows(data);
         table(
             out,
             &[

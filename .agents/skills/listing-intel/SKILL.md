@@ -91,24 +91,35 @@ a fact it does not contain — including a deed reference in a sales report:
 
 - Last sale: the latest transfer with consideration (a positive price and no
   exemption), cited to the city or town sales report, not the grand list and
-  not a listing page.
+  not a listing page. A manual sale read from the PTT archive or a sales
+  report is a row in the Sale history table, beside the transfer rows, with
+  its own source and retrieved date.
 - Current deed: the VCGI transfer layer or the land-records index, not the
   sales report. A $0 or exempt transfer is a deed, not a sale: keep it in the
   Sale history table and name its exemption on the `Current deed` row. Never
   label a $0 or exempt row last sale.
-- Annual tax and its rate: the tax rate card (name its water/sewer/CSO
-  composition when the card shows one).
+- Annual tax and its rate: the tax rate card. Pass that page with
+  `--tax-source-label` and `--tax-source-url`; it is the tax source, distinct
+  from the grand-list page (`--town-record-url` and `--town-record-label`)
+  that carries the assessed value and owner. Name its water/sewer/CSO
+  composition when the card shows one.
 - Assessed value and owner: the grand list.
 - CAMA or property-card values: the `## Assessor card (CAMA)` section in the
   report and the `Property record card (CAMA)` row in `sources.csv`. Link it
   when the chat cites those values, and name a stale CAMA value as stale.
 
-Pass the page with each fact: `--tax-source-label` and `--tax-source-url`,
-`--sale-source-label` and `--sale-source-url`, `--deed-source-label` and
-`--deed-source-url`. When one page carries all three, `--town-record-url` and
-`--town-record-label` cover them; the per-fact flags default to that page. The
-deal sheet and `sources.csv` then name each fact's own page, one row per
-distinct URL; do not leave the facts only in the chat.
+Pass the page with each fact: `--tax-source-label` and `--tax-source-url`
+(the rate page), `--sale-source-label` and `--sale-source-url` (the manual
+sale's page), `--deed-source-label` and `--deed-source-url`. When one page
+carries the tax, sale, and current deed, `--town-record-url` and
+`--town-record-label` cover them; the per-fact flags default to that page. A
+grand-list page is the value source (assessed value and owner), not the tax
+source: when the rate card lives on another page, pass `--tax-source-label`
+and `--tax-source-url` so the tax row names the rate page. The deal sheet and
+`sources.csv` then name each fact's own page, one row per distinct URL; do not
+leave the facts only in the chat. The Sale history table lists the manual sale
+as a row beside the transfer rows, each with its own source and retrieved
+date.
 
 When the tax is grand list value times rate, pass `--tax-estimated`. Split
 homestead and nonhomestead when the record gives both. The deal sheet row then
@@ -287,10 +298,15 @@ Before the chat answer, check the pack:
   carries has its own `sources.csv` row.
 - The deal sheet last sale is a transfer with consideration and no exemption.
   A $0 or exempt row is the current deed, named with its exemption; it is
-  never the last sale.
+  never the last sale. The Build `Last sale $/sqft` divides that deal-sheet
+  sale, so a $0 transfer never supplies a build $/sqft.
+- The Sale history table lists the manual sale as a row beside the transfer
+  rows, each with its own source and retrieved date.
 - The deal sheet tax row, the `Tax basis:` line, and the chat name the same
   class and rate. `HSDECL=Y` means homestead (resident); the prior CAT is only
-  the fallback when `HSDECL` is absent.
+  the fallback when `HSDECL` is absent. The tax row cites the rate page
+  (`--tax-source-label`/`--tax-source-url`), not the grand-list page that
+  carries the assessed value and owner.
 - The Market header county matches the town's county. Never infer the county
   from the ZIP.
 - A source that was not queried is not a negative. Do not write "no recorded
