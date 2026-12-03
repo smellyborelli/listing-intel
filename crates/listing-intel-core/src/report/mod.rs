@@ -110,6 +110,29 @@ fn source_location(row: &SourceRow) -> String {
     }
 }
 
+/// The CAMA property-card note and page the caller supplied.
+///
+/// Both fields are data read off the card. The report's
+/// `## Assessor card (CAMA)` section prints them, and `sources.csv` cites the
+/// card URL. `None` means the caller did not pass that flag; nothing is
+/// invented.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamaCard {
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+impl CamaCard {
+    /// True when neither flag carries a value; a blank string counts as empty.
+    pub fn is_empty(&self) -> bool {
+        let blank =
+            |value: &Option<String>| value.as_deref().map(str::trim).is_none_or(str::is_empty);
+        blank(&self.note) && blank(&self.url)
+    }
+}
+
 /// Where the four output files landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportPaths {
@@ -196,6 +219,15 @@ pub struct ReportData {
     pub requested_page: Option<String>,
     #[serde(default)]
     pub requested_tax: Option<f64>,
+    /// The CAMA card note and exact card page the caller supplied. The
+    /// `## Assessor card (CAMA)` section prints them; `sources.csv` cites the
+    /// card URL.
+    #[serde(default)]
+    pub cama: CamaCard,
+    /// How the estimated annual tax was built: the homestead/nonhomestead
+    /// split, the rates, and any benefit charges the rate card states.
+    #[serde(default)]
+    pub requested_tax_basis: Option<String>,
     /// The town record page the caller read the tax, last sale, and current
     /// deed from. The deal sheet and `sources.csv` attribute those facts to it.
     #[serde(default)]
@@ -389,10 +421,9 @@ impl ReportData {
 
         // The registry names the town's property-card system. The chat cites a
         // CAMA value only with this page linked, so it is a source row even
-        // when the card itself was not saved.
-        if let Some(sources) = self.town_sources()
-            && !sources.property_cards_url.trim().is_empty()
-        {
+        // when the card itself was not saved. A caller-supplied card URL wins:
+        // it is the exact card, not the registry's search page.
+        if let Some(url) = self.cama_url() {
             let span = self
                 .parcel
                 .as_ref()
@@ -405,7 +436,7 @@ impl ReportData {
                 } else {
                     format!("Property card for SPAN {span}")
                 },
-                sources.property_cards_url.trim().to_string(),
+                url,
                 generated_at.clone(),
             ));
         }
@@ -791,6 +822,24 @@ impl ReportData {
             .or_else(|| self.town.as_ref().map(|town| town.town.as_str()))
             .or(self.town_name.as_deref())?;
         crate::town::town_sources(town)
+    }
+
+    /// The property-card page the CAMA row cites: the caller's exact card URL
+    /// when one was passed, otherwise the registry's property-card page. An
+    /// empty flag falls through to the registry.
+    pub fn cama_url(&self) -> Option<String> {
+        if let Some(url) = self
+            .cama
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            return Some(url.to_string());
+        }
+        self.town_sources()
+            .map(|sources| sources.property_cards_url.trim().to_string())
+            .filter(|url| !url.is_empty())
     }
 
     /// The grand list year the pack states: the town's published year comes
@@ -2786,6 +2835,8 @@ mod tests {
             requested_book: None,
             requested_page: None,
             requested_tax: None,
+            cama: CamaCard::default(),
+            requested_tax_basis: None,
             town_record_url: None,
             town_record_label: "town record".to_string(),
             tax_source_url: None,
@@ -4243,6 +4294,180 @@ mod tests {
         assert_eq!(cama[0].figure, "Property card for SPAN 999-999-10003");
 
         let csv = data.sources_csv_string().expect("sources csv");
+        assert_eq!(csv.matches("Property record card (CAMA)").count(), 1);
+    }
+
+    fn cama_data() -> ReportData {
+        let mut data = town_record_data();
+        data.cama = CamaCard {
+            note: Some("Owner SAMPLE OWNER TWO; sale 2019-05-01 $210,000; card beds 3".to_string()),
+            url: Some("https://cards.example.test/parcel/999-999-10003".to_string()),
+        };
+        data
+    }
+
+    #[test]
+    fn the_cama_section_prints_the_note_and_card_url() {
+        let data = cama_data();
+        let markdown = markdown::render(&data);
+
+        assert!(markdown.contains("## Assessor card (CAMA)"));
+        assert!(
+            markdown.contains(
+                "| Note | Owner SAMPLE OWNER TWO; sale 2019-05-01 $210,000; card beds 3 |"
+            )
+        );
+        assert!(markdown.contains("| Card | https://cards.example.test/parcel/999-999-10003 |"));
+
+        let html = html::render(&data);
+        assert!(html.contains("<h2>Assessor card (CAMA)</h2>"));
+        assert!(html.contains("Owner SAMPLE OWNER TWO; sale 2019-05-01 $210,000; card beds 3"));
+        assert!(html.contains("https://cards.example.test/parcel/999-999-10003"));
+    }
+
+    #[test]
+    fn the_cama_section_is_absent_without_a_cama_flag() {
+        let data = town_record_data();
+
+        assert!(data.cama.is_empty());
+        assert!(!markdown::render(&data).contains("## Assessor card (CAMA)"));
+        assert!(!html::render(&data).contains("<h2>Assessor card (CAMA)</h2>"));
+    }
+
+    #[test]
+    fn the_cama_section_falls_back_to_the_registry_card_page_for_a_note_only() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+        data.cama.note = Some("Card owner SAMPLE OWNER TWO".to_string());
+
+        let markdown = markdown::render(&data);
+        assert!(markdown.contains("## Assessor card (CAMA)"));
+        assert!(markdown.contains("Card owner SAMPLE OWNER TWO"));
+        assert!(markdown.contains("http://montpeliervt.patriotproperties.com/default.asp"));
+    }
+
+    #[test]
+    fn the_tax_basis_line_prints_under_the_deal_sheet_tax_row() {
+        let mut data = town_record_data();
+        data.requested_tax_basis = Some(
+            "homestead $333,000 at 1.7000; nonhomestead at 1.9000; benefit charges none"
+                .to_string(),
+        );
+        let markdown = markdown::render(&data);
+
+        let tax_at = markdown
+            .find("| Annual tax | $8,188 | town record |")
+            .expect("tax row");
+        let basis_at = markdown
+            .find("Tax basis: homestead $333,000 at 1.7000; nonhomestead at 1.9000; benefit charges none")
+            .expect("tax basis line");
+        assert!(basis_at > tax_at, "the basis line sits under the tax row");
+
+        let html = html::render(&data);
+        assert!(html.contains(
+            "<p>Tax basis: homestead $333,000 at 1.7000; nonhomestead at 1.9000; benefit charges none</p>"
+        ));
+    }
+
+    #[test]
+    fn the_tax_basis_line_is_absent_without_the_flag() {
+        let data = town_record_data();
+
+        assert!(!markdown::render(&data).contains("Tax basis:"));
+        assert!(!html::render(&data).contains("Tax basis:"));
+    }
+
+    #[test]
+    fn data_json_carries_the_cama_and_tax_basis() {
+        let mut data = cama_data();
+        data.requested_tax_basis = Some("homestead rate 1.7000; benefit charges none".to_string());
+
+        let json: serde_json::Value =
+            serde_json::from_str(&data.to_json_pretty().expect("json")).expect("parse");
+
+        assert_eq!(
+            json["cama"]["note"],
+            "Owner SAMPLE OWNER TWO; sale 2019-05-01 $210,000; card beds 3"
+        );
+        assert_eq!(
+            json["cama"]["url"],
+            "https://cards.example.test/parcel/999-999-10003"
+        );
+        assert_eq!(
+            json["requested_tax_basis"],
+            "homestead rate 1.7000; benefit charges none"
+        );
+    }
+
+    #[test]
+    fn data_json_leaves_the_cama_and_tax_basis_empty_when_absent() {
+        let data = town_record_data();
+
+        let json: serde_json::Value =
+            serde_json::from_str(&data.to_json_pretty().expect("json")).expect("parse");
+
+        assert!(json["cama"]["note"].is_null());
+        assert!(json["cama"]["url"].is_null());
+        assert!(json["requested_tax_basis"].is_null());
+    }
+
+    #[test]
+    fn the_cama_source_row_uses_the_supplied_card_url() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+        data.cama.url = Some("https://cards.example.test/parcel/999-999-10003".to_string());
+
+        let rows = data.source_rows();
+        let cama: Vec<&SourceRow> = rows
+            .iter()
+            .filter(|row| row.source == "Property record card (CAMA)")
+            .collect();
+        assert_eq!(cama.len(), 1);
+        assert_eq!(
+            cama[0].url,
+            "https://cards.example.test/parcel/999-999-10003"
+        );
+        assert_eq!(cama[0].figure, "Property card for SPAN 999-999-10003");
+
+        let csv = data.sources_csv_string().expect("sources csv");
+        assert_eq!(csv.matches("Property record card (CAMA)").count(), 1);
+        assert!(csv.contains("https://cards.example.test/parcel/999-999-10003"));
+        assert!(!csv.contains("http://montpeliervt.patriotproperties.com/default.asp"));
+    }
+
+    #[test]
+    fn the_cama_source_row_falls_back_to_the_registry_for_an_empty_flag() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+        data.cama.url = Some("   ".to_string());
+
+        let rows = data.source_rows();
+        let cama: Vec<&SourceRow> = rows
+            .iter()
+            .filter(|row| row.source == "Property record card (CAMA)")
+            .collect();
+        assert_eq!(cama.len(), 1);
+        assert_eq!(
+            cama[0].url,
+            "http://montpeliervt.patriotproperties.com/default.asp"
+        );
+    }
+
+    #[test]
+    fn a_cama_flag_matching_the_registry_leaves_one_url_row() {
+        let mut data = town_record_data();
+        data.parcel.as_mut().unwrap().town = "MONTPELIER".to_string();
+        data.cama.url = Some("http://montpeliervt.patriotproperties.com/default.asp".to_string());
+
+        let csv = data.sources_csv_string().expect("sources csv");
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let mut urls: Vec<String> = Vec::new();
+        for row in reader.records() {
+            let row = row.expect("row");
+            let url = row[2].to_string();
+            assert!(!urls.contains(&url), "duplicate URL row: {url}");
+            urls.push(url);
+        }
         assert_eq!(csv.matches("Property record card (CAMA)").count(), 1);
     }
 

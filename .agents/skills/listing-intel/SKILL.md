@@ -62,7 +62,8 @@ bin/listing-intel report --address "<address>" --town "<town>" --desktop \
   [--tax-source-label <name>] [--tax-source-url <url>] \
   [--sale-source-label <name>] [--sale-source-url <url>] \
   [--deed-source-label <name>] [--deed-source-url <url>] \
-  [--tax-estimated] \
+  [--tax-estimated] [--tax-basis <text>] \
+  [--cama-note <text>] [--cama-source-url <url>] \
   [--deed-date <date>] [--deed-book <book>] [--deed-page <page>]
 bin/listing-intel cards --address "<address>" --town "<town>"
 ```
@@ -95,9 +96,9 @@ a fact it does not contain — including a deed reference in a sales report:
 - Annual tax and its rate: the tax rate card (name its water/sewer/CSO
   composition when the card shows one).
 - Assessed value and owner: the grand list.
-- CAMA or property-card values: the town's property-card page, the
-  `Property record card (CAMA)` row in `sources.csv`. Link it when the chat
-  cites those values, and name a stale CAMA value as stale.
+- CAMA or property-card values: the `## Assessor card (CAMA)` section in the
+  report and the `Property record card (CAMA)` row in `sources.csv`. Link it
+  when the chat cites those values, and name a stale CAMA value as stale.
 
 Pass the page with each fact: `--tax-source-label` and `--tax-source-url`,
 `--sale-source-label` and `--sale-source-url`, `--deed-source-label` and
@@ -111,6 +112,18 @@ homestead and nonhomestead when the record gives both. The deal sheet row then
 reads `Estimated annual tax`, and the chat says "estimated annual tax", never
 "tax bill". Name the rate composition (water, sewer, CSO) when the rate card
 states it.
+
+Pass the estimate's basis with `--tax-basis "<split, rates, benefit charges>"`:
+the homestead/nonhomestead split, each rate, and any water, sewer, CSO, or
+other benefit charge the rate card states. The report prints it on the
+`Tax basis:` line under the Deal sheet tax row.
+
+When you read the CAMA property card, pass the card's note and its exact page:
+`--cama-note "<owner, sale, beds, or stale values the card shows>"` and
+`--cama-source-url "<the card URL>"`. The report prints them in
+`## Assessor card (CAMA)`, and `sources.csv` cites that URL on the
+`Property record card (CAMA)` row. Both facts live in the report; the chat
+points at the section, never at a chat-only note.
 
 When the CAMA or assessor card and the listing disagree on owner, last sale,
 beds, or baths, use the newer source (usually the listing for beds and baths,
@@ -240,6 +253,11 @@ deal-sheet table.
 The `Sale & deed` line tags each fact with the document that carries it. When
 one record holds the sale, the deed, and the current deed, one tag covers all
 three.
+
+The CAMA note and the tax estimate basis are printed in the report: the
+`## Assessor card (CAMA)` section and the `Tax basis:` line under the Deal
+sheet tax row. The chat points at those report lines; it does not restate them
+as a chat-only fact.
 
 Quote the record file when a town value comes from a saved document. Quote the
 listing when a spec comes from the listing page. The MLS id in that first line

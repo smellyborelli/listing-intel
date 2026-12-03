@@ -32,14 +32,14 @@ pub use rentals::{
     RentalsSource, analyze as analyze_rentals, parse_reader as parse_rentals_reader,
 };
 pub use report::{
-    ASSESSOR_FILE, ASSESSOR_RECORD_SOURCE, BIDS_FILE, CERTIFICATE_OF_OCCUPANCY_FILE, DEED_FILE,
-    GRAND_LIST_RECORD_SOURCE, MANIFEST_FILE, MissingRecord, PERMITS_FILE, PLANS_DIR, ParcelLinks,
-    PreparedRecords, RECORDS_DIR, ROAD_CLASS_FILE, RecordCategory, RecordContext, RecordFacts,
-    RecordRow, RecordSources, RecordStatus, RecordsReport, ReportData, ReportGap, ReportPaths,
-    SITE_PLAN_FILE, SURVEY_FILE, SourceRow, TAX_BILL_FILE, TAX_WARRANT_FILE, TOWN_TEXT_DIR,
-    TownText, UTILITIES_FILE, WELL_LOG_FILE, ZONING_FILE, collect_record_facts, collect_town_text,
-    parse_assessor_text, parse_grand_list_text, parse_tax_rate_text, prepare_records,
-    slug_from_address, supplied_canonical, zip_from_address,
+    ASSESSOR_FILE, ASSESSOR_RECORD_SOURCE, BIDS_FILE, CERTIFICATE_OF_OCCUPANCY_FILE, CamaCard,
+    DEED_FILE, GRAND_LIST_RECORD_SOURCE, MANIFEST_FILE, MissingRecord, PERMITS_FILE, PLANS_DIR,
+    ParcelLinks, PreparedRecords, RECORDS_DIR, ROAD_CLASS_FILE, RecordCategory, RecordContext,
+    RecordFacts, RecordRow, RecordSources, RecordStatus, RecordsReport, ReportData, ReportGap,
+    ReportPaths, SITE_PLAN_FILE, SURVEY_FILE, SourceRow, TAX_BILL_FILE, TAX_WARRANT_FILE,
+    TOWN_TEXT_DIR, TownText, UTILITIES_FILE, WELL_LOG_FILE, ZONING_FILE, collect_record_facts,
+    collect_town_text, parse_assessor_text, parse_grand_list_text, parse_tax_rate_text,
+    prepare_records, slug_from_address, supplied_canonical, zip_from_address,
 };
 pub use sources::doctor_full;
 pub use sources::fema::{FloodReport, GeoPoint, fema_query_url, parse_flood_body};

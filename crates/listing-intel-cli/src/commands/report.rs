@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use listing_intel_core::sources::{fema, fred, zillow};
 use listing_intel_core::{
-    CERTIFICATE_OF_OCCUPANCY_FILE, CompsOptions, CsvSource, DEED_FILE, DeedReport, Error,
+    CERTIFICATE_OF_OCCUPANCY_FILE, CamaCard, CompsOptions, CsvSource, DEED_FILE, DeedReport, Error,
     HttpTransport, MarketReport, PERMITS_FILE, ParcelLinks, PermitQuery, PermitReport,
     PermitStatus, RecordContext, RecordFacts, RecordSources, RentalCsvSource, RentalsOptions,
     ReportData, ReportGap, Result, SURVEY_FILE, TownHttp, Transfer, VcgiClient, WELL_LOG_FILE,
@@ -67,6 +67,11 @@ pub struct ReportArgs {
     pub deed_source_label: Option<String>,
     /// True when the annual tax is an estimate, not the bill.
     pub tax_estimated: bool,
+    /// The CAMA card note and the exact card URL the caller read.
+    pub cama_note: Option<String>,
+    pub cama_source_url: Option<String>,
+    /// How the estimated annual tax was built: split, rates, benefit charges.
+    pub tax_basis: Option<String>,
     /// The current deed, when it differs from the last-sale deed.
     pub deed_date: Option<String>,
     pub deed_book: Option<String>,
@@ -669,6 +674,11 @@ pub fn run(args: ReportArgs) -> Result<()> {
         requested_book: args.book.clone(),
         requested_page: args.page.clone(),
         requested_tax: args.tax,
+        cama: CamaCard {
+            note: clean_flag(args.cama_note),
+            url: clean_flag(args.cama_source_url),
+        },
+        requested_tax_basis: clean_flag(args.tax_basis),
         town_record_url: args.town_record_url.clone(),
         town_record_label: args.town_record_label.clone(),
         tax_source_url: args.tax_source_url.clone(),
@@ -917,6 +927,13 @@ fn paste_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "paste".to_string())
+}
+
+/// A flag is data only when it has a non-blank value.
+fn clean_flag(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// True when the caller named a town record page; an empty flag counts as none.
@@ -1235,6 +1252,9 @@ set the homestead tax rates at $1.7000 and the non-resident tax rate at $1.9000
             deed_source_url: None,
             deed_source_label: None,
             tax_estimated: false,
+            cama_note: None,
+            cama_source_url: None,
+            tax_basis: None,
             deed_date: None,
             deed_book: None,
             deed_page: None,

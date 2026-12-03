@@ -229,6 +229,16 @@ enum Command {
         /// True when the annual tax is an estimate, not the bill.
         #[arg(long)]
         tax_estimated: bool,
+        /// The CAMA card note: owner, sale, beds, or stale values the card shows.
+        #[arg(long)]
+        cama_note: Option<String>,
+        /// The exact property-record-card (CAMA) URL.
+        #[arg(long)]
+        cama_source_url: Option<String>,
+        /// How the annual tax estimate was built: the class split, the rates,
+        /// and any benefit charges the rate card states.
+        #[arg(long)]
+        tax_basis: Option<String>,
         /// The source name for the last sale when it came from another page.
         #[arg(long)]
         sale_source_label: Option<String>,
@@ -421,6 +431,9 @@ fn run(cli: Cli) -> Result<()> {
             tax_source_label,
             tax_source_url,
             tax_estimated,
+            cama_note,
+            cama_source_url,
+            tax_basis,
             sale_source_label,
             sale_source_url,
             deed_source_label,
@@ -474,6 +487,9 @@ fn run(cli: Cli) -> Result<()> {
             tax_source_label,
             tax_source_url,
             tax_estimated,
+            cama_note,
+            cama_source_url,
+            tax_basis,
             sale_source_label,
             sale_source_url,
             deed_source_label,

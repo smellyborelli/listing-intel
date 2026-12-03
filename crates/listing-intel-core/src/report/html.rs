@@ -67,6 +67,7 @@ pub fn render(data: &ReportData) -> String {
     section_town(&mut out, data);
     section_town_text(&mut out, data);
     section_assessor(&mut out, data);
+    section_cama(&mut out, data);
     section_sales(&mut out, data);
     section_deed(&mut out, data);
     section_permits(&mut out, data);
@@ -90,6 +91,14 @@ fn section_deal_sheet(out: &mut String, data: &ReportData) {
     }
     out.push_str("<h2>Deal sheet</h2>\n");
     table(out, &["Item", "Value", "Source"], rows);
+    if let Some(basis) = data
+        .requested_tax_basis
+        .as_deref()
+        .map(str::trim)
+        .filter(|basis| !basis.is_empty())
+    {
+        let _ = writeln!(out, "<p>Tax basis: {}</p>", esc(basis));
+    }
 }
 
 fn section_records(out: &mut String, data: &ReportData) {
@@ -699,6 +708,30 @@ fn town_rows(
             tax_date,
         ),
     ]
+}
+
+/// The CAMA card note and page the caller read. Data only: no save or fetch
+/// instructions. The section appears only when a CAMA flag was passed; the
+/// registry's card page alone does not open it.
+fn section_cama(out: &mut String, data: &ReportData) {
+    if data.cama.is_empty() {
+        return;
+    }
+    out.push_str("<h2>Assessor card (CAMA)</h2>\n");
+    let mut rows = Vec::new();
+    if let Some(note) = data
+        .cama
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+    {
+        rows.push(vec!["Note".to_string(), note.to_string()]);
+    }
+    if let Some(url) = data.cama_url() {
+        rows.push(vec!["Card".to_string(), url]);
+    }
+    table(out, &["Field", "Value"], rows);
 }
 
 fn section_assessor(out: &mut String, data: &ReportData) {
