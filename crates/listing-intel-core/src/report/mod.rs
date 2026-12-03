@@ -1195,6 +1195,10 @@ pub(crate) fn empty_sales_note(data: &ReportData) -> &'static str {
 /// The line a Sale history section prints for a last sale the caller read from
 /// the town record. It sits above the VCGI sentence, so an empty transfer layer
 /// no longer contradicts the deal sheet.
+///
+/// The book/page is a deed fact, not a sales-report fact. When the caller named
+/// a different document for the deed, the deed gets its own sentence so the
+/// prose never attributes it to the sales report.
 pub(crate) fn town_record_sale_line(data: &ReportData) -> Option<String> {
     let date = data
         .requested_last_sale_date
@@ -1215,24 +1219,37 @@ pub(crate) fn town_record_sale_line(data: &ReportData) -> Option<String> {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    match (book, page) {
-        (Some(book), Some(page)) => parts.push(format!("deed {book}/{page}")),
-        (Some(book), None) => parts.push(format!("deed {book}")),
-        (None, Some(page)) => parts.push(format!("deed page {page}")),
-        (None, None) => {}
-    }
-    let label = data
-        .sale_source_label
-        .as_deref()
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| data.town_record_label.trim());
-    let label = if label.is_empty() {
-        "Town record".to_string()
-    } else {
-        capitalize_first(label)
+    let deed = match (book, page) {
+        (Some(book), Some(page)) => Some(format!("deed {book}/{page}")),
+        (Some(book), None) => Some(format!("deed {book}")),
+        (None, Some(page)) => Some(format!("deed page {page}")),
+        (None, None) => None,
     };
-    Some(format!("{label}: {}.", parts.join(", ")))
+    let sale_label = town_record_prose_label(data, data.sale_source_label.as_deref());
+    let Some(deed) = deed else {
+        return Some(format!("{sale_label}: {}.", parts.join(", ")));
+    };
+    let deed_label = town_record_prose_label(data, data.deed_source_label.as_deref());
+    if deed_label.eq_ignore_ascii_case(&sale_label) {
+        parts.push(deed);
+        return Some(format!("{sale_label}: {}.", parts.join(", ")));
+    }
+    Some(format!(
+        "{sale_label}: {}. {deed_label}: {deed}.",
+        parts.join(", ")
+    ))
+}
+
+/// The source name the Sale history prose uses for one town-record fact: its
+/// own label when the caller named one, otherwise the town-record label.
+fn town_record_prose_label(data: &ReportData, explicit: Option<&str>) -> String {
+    let label = fact_label(explicit, data.town_record_label.trim());
+    let label = if label.is_empty() {
+        "Town record"
+    } else {
+        label
+    };
+    capitalize_first(label)
 }
 
 /// `town record` becomes `Town record`; the rest of the name keeps its case.
@@ -2019,21 +2036,22 @@ fn deal_last_sale(data: &ReportData) -> (String, String) {
     };
     if let Some(deed) = deed {
         parts.push(deed);
-        if data.requested_book.is_some() || data.requested_page.is_some() {
-            sources.push(deal_source(
-                data,
-                data.sale_source_label.as_deref(),
-                data.sale_source_url.as_deref(),
-                "requested",
-            ));
+        // The book/page is a deed fact, not a sales-report fact. Cite the
+        // document the caller named for the deed; `deal_sources` folds it into
+        // one label when the sale and the deed share a document.
+        let fallback = if data.requested_book.is_some() || data.requested_page.is_some() {
+            "requested"
         } else if let Some(records) = records {
-            sources.push(deal_source(
-                data,
-                data.sale_source_label.as_deref(),
-                data.sale_source_url.as_deref(),
-                records.last_sale_source(),
-            ));
-        }
+            records.last_sale_source()
+        } else {
+            "requested"
+        };
+        sources.push(deal_source(
+            data,
+            data.deed_source_label.as_deref(),
+            data.deed_source_url.as_deref(),
+            fallback,
+        ));
     }
     if parts.is_empty() {
         (NOT_IN_PACK.to_string(), String::new())
@@ -3993,8 +4011,58 @@ mod tests {
         };
 
         assert_eq!(source("Annual tax"), "City rate card");
-        assert_eq!(source("Last sale"), "City sales report");
+        assert_eq!(source("Last sale"), "City sales report; VCGI transfers");
         assert_eq!(source("Current deed"), "VCGI transfers");
+    }
+
+    #[test]
+    fn the_last_sale_row_names_the_sale_and_the_deed_document() {
+        let mut data = town_record_data();
+        data.sale_source_label = Some("City Property Sales report".to_string());
+        data.sale_source_url = Some("https://example.test/sales".to_string());
+        data.deed_source_label = Some("VCGI transfers".to_string());
+        data.deed_source_url = Some("https://example.test/transfers".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let sale = rows
+            .iter()
+            .find(|row| row[0].starts_with("Last sale"))
+            .expect("sale row");
+
+        assert_eq!(sale[1], "2012-07-02; $295,000; deed 1180/272");
+        assert_eq!(sale[2], "City Property Sales report; VCGI transfers");
+
+        let markdown = markdown::render(&data);
+        assert!(markdown.contains(
+            "| Last sale: date, price, deed book/page | 2012-07-02; $295,000; deed 1180/272 | City Property Sales report; VCGI transfers |"
+        ));
+
+        // The sales-report row still carries only the sale facts.
+        let rows = data.town_record_source_rows();
+        let sales = rows
+            .iter()
+            .find(|row| row.source == "City Property Sales report")
+            .expect("sales row");
+        assert_eq!(sales.figure, "last sale 2012-07-02 $295,000");
+        assert_eq!(sales.url, "https://example.test/sales");
+    }
+
+    #[test]
+    fn a_last_sale_row_with_one_document_names_it_once() {
+        let mut data = town_record_data();
+        data.sale_source_label = Some("City Property Sales report".to_string());
+        data.sale_source_url = Some("https://example.test/sales".to_string());
+        data.deed_source_label = Some("City Property Sales report".to_string());
+        data.deed_source_url = Some("https://example.test/sales".to_string());
+
+        let rows = deal_sheet_rows(&data);
+        let sale = rows
+            .iter()
+            .find(|row| row[0].starts_with("Last sale"))
+            .expect("sale row");
+
+        assert_eq!(sale[1], "2012-07-02; $295,000; deed 1180/272");
+        assert_eq!(sale[2], "City Property Sales report");
     }
 
     #[test]
@@ -4392,6 +4460,49 @@ mod tests {
             json["requested_listing_url"],
             "https://www.prime.one/property/7321456"
         );
+    }
+
+    #[test]
+    fn the_sale_history_splits_the_deed_into_its_own_sentence() {
+        let mut data = town_record_data();
+        data.requested_last_sale_date = Some("2024-12-12".to_string());
+        data.requested_last_sale_price = Some(256_000);
+        data.requested_book = Some("725".to_string());
+        data.requested_page = Some("972".to_string());
+        data.sale_source_label = Some("City Property Sales report".to_string());
+        data.sale_source_url = Some("https://example.test/sales".to_string());
+        data.deed_source_label = Some("VCGI transfers".to_string());
+        data.deed_source_url = Some("https://example.test/transfers".to_string());
+
+        let line =
+            "City Property Sales report: 2024-12-12, $256,000. VCGI transfers: deed 725/972.";
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains(line), "missing split sale history line");
+        assert!(html.contains(line));
+        assert!(
+            !markdown.contains("City Property Sales report: 2024-12-12, $256,000, deed 725/972."),
+            "the deed is still attributed to the sales report"
+        );
+    }
+
+    #[test]
+    fn one_sale_history_label_keeps_one_sentence() {
+        let mut data = town_record_data();
+        data.sale_source_label = Some("City Property Sales report".to_string());
+        data.sale_source_url = Some("https://example.test/sales".to_string());
+        data.deed_source_label = Some("City Property Sales report".to_string());
+        data.deed_source_url = Some("https://example.test/sales".to_string());
+
+        let line = "City Property Sales report: 2012-07-02, $295,000, deed 1180/272.";
+        let markdown = markdown::render(&data);
+
+        assert!(
+            markdown.contains(line),
+            "missing one-label sale history line"
+        );
+        assert!(html::render(&data).contains(line));
     }
 
     #[test]

@@ -86,7 +86,7 @@ contains it and rerun with `--tax`, `--last-sale-date`, `--last-sale-price`,
 `--book`, `--page`, `--deed-date`, `--deed-book`, and `--deed-page`.
 
 Cite the document that carries the fact. Never cite a document as the source of
-a fact it does not contain:
+a fact it does not contain — including a deed reference in a sales report:
 
 - Last sale: the city or town sales report, not the grand list and not a
   listing page.
@@ -228,7 +228,7 @@ deal-sheet table.
 **<price/status>** · MLS <id> [listing]
 **Specs:** <beds> bd · <baths> ba · <sqft> sqft · built <year> · <acres> ac [listing/pack]
 **Parcel:** SPAN <span> · parcel <id> · <owner> [VCGI]
-**Sale & deed:** last sale <date> <price>, deed <book/page>; current deed <date> <book/page> [town]
+**Sale & deed:** last sale <date> <price> [sale record]; deed <book>/<page> [deed record]; current deed <date> <book>/<page> [deed record]
 **Assessment & tax:** <assessed> · <annual tax or estimated annual tax> [town]
 **Flood:** <zone> · SFHA <yes/no> [FEMA]
 **Comps:** <N> sold · median <$> · <$/sqft> · range <$low>–<$high>; <N> active · median list <$> [MLS]
@@ -236,6 +236,10 @@ deal-sheet table.
 **Public records:** <N> saved — <permits, plans, deed, town files>; missing rows and the pack's links
 **Gaps:** <the three facts that would most improve the pack>
 ```
+
+The `Sale & deed` line tags each fact with the document that carries it. When
+one record holds the sale, the deed, and the current deed, one tag covers all
+three.
 
 Quote the record file when a town value comes from a saved document. Quote the
 listing when a spec comes from the listing page. The MLS id in that first line
