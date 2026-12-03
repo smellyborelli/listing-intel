@@ -1,10 +1,15 @@
 //! The external links for one parcel.
 //!
-//! The VGSI and RECORDhub tenants are town only; the permit portal comes from
-//! the town config.
+//! A town with a VGSI and RECORDhub tenant keeps those links. A town in the
+//! semistatic registry uses its own assessor, land records, and tax page. An
+//! unregistered town gets the VMCTA land records directory, never a guessed
+//! tenant. The permit portal comes from the town config.
 
 use crate::sources::ptt::format_span;
-use crate::town::{DEED_SEARCH_URL, VGSI_SEARCH_URL, WWDOCS_SEARCH_URL, town_config};
+use crate::town::{
+    DEED_SEARCH_URL, VGSI_SEARCH_URL, VMCTA_LAND_RECORDS_URL, WWDOCS_SEARCH_URL, town_config,
+    town_sources,
+};
 
 /// The links that apply to one parcel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +24,18 @@ pub struct ParcelLinks {
     pub permit_portal_url: Option<String>,
     pub listers_url: Option<String>,
     pub town_office_url: Option<String>,
+    /// The assessor page for this town. `None` when the town has no known one.
+    pub assessor_url: Option<String>,
+    /// The label that belongs to `assessor_url`.
+    pub assessor_label: Option<String>,
+    /// The land records search for this town.
+    pub land_records_url: Option<String>,
+    /// The label that belongs to `land_records_url`.
+    pub land_records_label: Option<String>,
+    /// The town's tax or treasurer page.
+    pub tax_url: Option<String>,
+    /// The label that belongs to `tax_url`.
+    pub tax_label: Option<String>,
 }
 
 impl ParcelLinks {
@@ -32,6 +49,33 @@ impl ParcelLinks {
             None
         };
         let config = town_config(town);
+        let sources = town_sources(town);
+
+        let (assessor_url, assessor_label) = if killington {
+            named_link(Some(VGSI_SEARCH_URL), "VGSI card")
+        } else if let Some(sources) = &sources {
+            source_link(&sources.assessor_url, &sources.assessor_label)
+        } else {
+            (None, None)
+        };
+        let (land_records_url, land_records_label) = if killington {
+            named_link(Some(DEED_SEARCH_URL), "RECORDhub")
+        } else if let Some(sources) = &sources {
+            source_link(&sources.land_records_url, &sources.land_records_label)
+        } else {
+            named_link(Some(VMCTA_LAND_RECORDS_URL), "VMCTA land records directory")
+        };
+        let (tax_url, tax_label) = if killington {
+            named_link(
+                config.as_ref().map(|config| config.tax_url.as_str()),
+                "town office",
+            )
+        } else if let Some(sources) = &sources {
+            source_link(&sources.tax_url, &sources.tax_label)
+        } else {
+            (None, None)
+        };
+
         Self {
             span: formatted.clone(),
             book_page: book_page.map(str::to_string),
@@ -45,7 +89,26 @@ impl ParcelLinks {
                 .and_then(|config| config.permit_portal_url.clone()),
             listers_url: config.as_ref().map(|config| config.listers_url.clone()),
             town_office_url: config.map(|config| config.tax_url),
+            assessor_url,
+            assessor_label,
+            land_records_url,
+            land_records_label,
+            tax_url,
+            tax_label,
         }
+    }
+}
+
+/// A URL and its label, or nothing when the URL is empty.
+fn source_link(url: &str, label: &str) -> (Option<String>, Option<String>) {
+    named_link(Some(url), label)
+}
+
+/// A URL and its label, or nothing when the URL is empty or absent.
+fn named_link(url: Option<&str>, label: &str) -> (Option<String>, Option<String>) {
+    match url.map(str::trim).filter(|url| !url.is_empty()) {
+        Some(url) => (Some(url.to_string()), Some(label.trim().to_string())),
+        None => (None, None),
     }
 }
 
@@ -87,10 +150,50 @@ mod tests {
             links.town_office_url.as_deref(),
             Some("https://www.killingtontown.com/townmanager")
         );
+        assert_eq!(links.assessor_url.as_deref(), Some(VGSI_SEARCH_URL));
+        assert_eq!(links.assessor_label.as_deref(), Some("VGSI card"));
+        assert_eq!(links.land_records_url.as_deref(), Some(DEED_SEARCH_URL));
+        assert_eq!(links.land_records_label.as_deref(), Some("RECORDhub"));
+        assert_eq!(
+            links.tax_url.as_deref(),
+            Some("https://www.killingtontown.com/townmanager")
+        );
+        assert_eq!(links.tax_label.as_deref(), Some("town office"));
     }
 
     #[test]
-    fn another_town_has_no_vgsi_deed_tenant_or_portal() {
+    fn burlington_links_come_from_the_registry() {
+        let links = ParcelLinks::for_town("burlington", "999-999-10003", None);
+
+        assert_eq!(
+            links.assessor_url.as_deref(),
+            Some("https://property.burlingtonvt.gov/")
+        );
+        assert_eq!(
+            links.assessor_label.as_deref(),
+            Some("City assessor record")
+        );
+        assert_eq!(
+            links.land_records_url.as_deref(),
+            Some("https://www.burlingtonvt.gov/211/Land-Records")
+        );
+        assert_eq!(
+            links.land_records_label.as_deref(),
+            Some("City land records")
+        );
+        assert_eq!(
+            links.tax_url.as_deref(),
+            Some("https://www.burlingtonvt.gov/429/Property-Tax-Calculator")
+        );
+        assert_eq!(links.tax_label.as_deref(), Some("City tax page"));
+        assert!(links.vgsi_url.is_none());
+        assert!(links.vgsi_form.is_none());
+        assert!(links.deed_url.is_none());
+        assert!(links.permit_portal_url.is_none());
+    }
+
+    #[test]
+    fn an_unknown_town_falls_back_to_the_vmcta_directory() {
         let links = ParcelLinks::for_town("EXAMPLE", "999-999-10002", None);
 
         assert!(links.vgsi_url.is_none());
@@ -99,6 +202,18 @@ mod tests {
         assert!(links.permit_portal_url.is_none());
         assert!(links.listers_url.is_none());
         assert!(links.town_office_url.is_none());
+        assert!(links.assessor_url.is_none());
+        assert!(links.assessor_label.is_none());
+        assert_eq!(
+            links.land_records_url.as_deref(),
+            Some(VMCTA_LAND_RECORDS_URL)
+        );
+        assert_eq!(
+            links.land_records_label.as_deref(),
+            Some("VMCTA land records directory")
+        );
+        assert!(links.tax_url.is_none());
+        assert!(links.tax_label.is_none());
         assert_eq!(links.wwdocs_search, "999-999-10002");
         assert_eq!(links.wwdocs_url, WWDOCS_SEARCH_URL);
     }

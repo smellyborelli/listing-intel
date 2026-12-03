@@ -1,0 +1,13 @@
+# Semistatic record sources for one town. Add an entry when a town's own
+# assessor, land records, or tax page becomes known. An empty URL means the
+# report prints a plain label with no link.
+
+[[towns]]
+name = "BURLINGTON"
+assessor_url = "https://property.burlingtonvt.gov/"
+assessor_label = "City assessor record"
+land_records_url = "https://www.burlingtonvt.gov/211/Land-Records"
+land_records_label = "City land records"
+tax_url = "https://www.burlingtonvt.gov/429/Property-Tax-Calculator"
+tax_label = "City tax page"
+permit_portal_url = ""

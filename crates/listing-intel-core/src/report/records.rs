@@ -777,7 +777,12 @@ fn prepare_records_with(
     builder.copy_flag(
         &sources.assessor_pdf,
         &CANONICAL_SLOTS[0],
-        context.links.vgsi_url.as_deref().unwrap_or_default(),
+        context
+            .links
+            .assessor_url
+            .as_deref()
+            .or(context.links.vgsi_url.as_deref())
+            .unwrap_or_default(),
     );
     builder.copy_flag(
         &sources.permits_pdf,
@@ -787,7 +792,12 @@ fn prepare_records_with(
     builder.copy_flag(
         &sources.deed_pdf,
         &CANONICAL_SLOTS[3],
-        context.links.deed_url.as_deref().unwrap_or_default(),
+        context
+            .links
+            .land_records_url
+            .as_deref()
+            .or(context.links.deed_url.as_deref())
+            .unwrap_or_default(),
     );
 
     let plans_supplied = sources.plans_dir.is_some();
@@ -828,10 +838,35 @@ fn prepare_records_with(
 
 fn slot_url<'a>(slot: &CanonicalSlot, links: &'a ParcelLinks) -> &'a str {
     match slot.category {
-        RecordCategory::Assessor => links.vgsi_url.as_deref().unwrap_or_default(),
+        RecordCategory::Assessor => links
+            .assessor_url
+            .as_deref()
+            .or(links.vgsi_url.as_deref())
+            .unwrap_or_default(),
         RecordCategory::Permits => &links.wwdocs_url,
-        RecordCategory::Deed => links.deed_url.as_deref().unwrap_or_default(),
+        RecordCategory::Deed => links
+            .land_records_url
+            .as_deref()
+            .or(links.deed_url.as_deref())
+            .unwrap_or_default(),
         _ => "",
+    }
+}
+
+/// The row source for the assessor and deed slots. A registry town names its
+/// own office; the built-in VGSI and RECORDhub / town clerk labels stay the
+/// defaults.
+fn slot_source_label(slot: &CanonicalSlot, links: &ParcelLinks) -> String {
+    match slot.category {
+        RecordCategory::Assessor => links
+            .assessor_label
+            .clone()
+            .unwrap_or_else(|| slot.source.to_string()),
+        RecordCategory::Deed => links
+            .land_records_label
+            .clone()
+            .unwrap_or_else(|| slot.source.to_string()),
+        _ => slot.source.to_string(),
     }
 }
 
@@ -870,12 +905,13 @@ impl RecordBuilder<'_> {
         }
         match fs::copy(path, &dest) {
             Ok(_) => {
+                let source = slot_source_label(slot, self.links);
                 self.rows.push(RecordRow {
                     category: slot.category,
                     record: slot.stem.to_string(),
                     display: slot.display.to_string(),
                     file: slot.file.to_string(),
-                    source: slot.source.to_string(),
+                    source,
                     url: url.to_string(),
                     retrieved_at: self.retrieved_at.to_string(),
                     status: RecordStatus::Present,
@@ -894,12 +930,13 @@ impl RecordBuilder<'_> {
     }
 
     fn missing_slot(&mut self, slot: &CanonicalSlot, url: &str) {
+        let source = slot_source_label(slot, self.links);
         self.rows.push(RecordRow {
             category: slot.category,
             record: slot.stem.to_string(),
             display: slot.display.to_string(),
             file: String::new(),
-            source: slot.source.to_string(),
+            source,
             url: url.to_string(),
             retrieved_at: self.retrieved_at.to_string(),
             status: RecordStatus::Missing,
@@ -1044,13 +1081,14 @@ impl RecordBuilder<'_> {
         }
         match fs::copy(source, &dest) {
             Ok(_) => {
+                let row_source = self.category_source(category);
                 self.rows.push(RecordRow {
                     category,
                     record: record.to_string(),
                     display: display.to_string(),
                     file: dest_rel,
-                    source: category.source_label().to_string(),
-                    url: self.category_url(category).to_string(),
+                    source: row_source,
+                    url: self.category_url(category),
                     retrieved_at: self.retrieved_at.to_string(),
                     status: RecordStatus::Present,
                 });
@@ -1151,12 +1189,42 @@ impl RecordBuilder<'_> {
         candidate
     }
 
-    fn category_url(&self, category: RecordCategory) -> &str {
+    fn category_url(&self, category: RecordCategory) -> String {
         match category {
-            RecordCategory::Assessor => self.links.vgsi_url.as_deref().unwrap_or_default(),
-            RecordCategory::Permits => &self.links.wwdocs_url,
-            RecordCategory::Deed => self.links.deed_url.as_deref().unwrap_or_default(),
-            _ => "",
+            RecordCategory::Assessor => self
+                .links
+                .assessor_url
+                .as_deref()
+                .or(self.links.vgsi_url.as_deref())
+                .unwrap_or_default()
+                .to_string(),
+            RecordCategory::Permits => self.links.wwdocs_url.clone(),
+            RecordCategory::Deed => self
+                .links
+                .land_records_url
+                .as_deref()
+                .or(self.links.deed_url.as_deref())
+                .unwrap_or_default()
+                .to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// The row source for a saved file. The assessor and deed rows name the
+    /// town's own office when the registry has one.
+    fn category_source(&self, category: RecordCategory) -> String {
+        match category {
+            RecordCategory::Assessor => self
+                .links
+                .assessor_label
+                .clone()
+                .unwrap_or_else(|| category.source_label().to_string()),
+            RecordCategory::Deed => self
+                .links
+                .land_records_label
+                .clone()
+                .unwrap_or_else(|| category.source_label().to_string()),
+            _ => category.source_label().to_string(),
         }
     }
 
@@ -2272,6 +2340,94 @@ mod tests {
         assert!(manifest.starts_with("category,record,file,source,url,retrieved_at,status\n"));
         assert!(manifest.contains("\ntown,tax-bill,records/town/tax-bill.pdf,"));
         assert!(manifest.contains("\nassessor,assessor-card,"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn burlington_slots_use_the_city_urls_and_labels() {
+        let dir = temp_dir("burlington-slots");
+        let assessor = dir.join("assessor.pdf");
+        let deed = dir.join("deed.pdf");
+        fs::write(&assessor, b"%PDF assessor").unwrap();
+        fs::write(&deed, b"%PDF deed").unwrap();
+        let links = ParcelLinks::for_town("BURLINGTON", "999-999-10003", None);
+
+        let out = dir.join("pack");
+        let prepared = prepare_records(
+            &out,
+            &RecordSources {
+                assessor_pdf: Some(assessor),
+                deed_pdf: Some(deed),
+                no_ocr: true,
+                ..RecordSources::default()
+            },
+            &context(links.clone(), 0),
+        )
+        .expect("prepare records");
+
+        let assessor_row = prepared
+            .report
+            .rows
+            .iter()
+            .find(|row| {
+                row.category == RecordCategory::Assessor && row.status == RecordStatus::Present
+            })
+            .expect("assessor row");
+        assert_eq!(assessor_row.source, "City assessor record");
+        assert_eq!(assessor_row.url, "https://property.burlingtonvt.gov/");
+
+        let deed_row = prepared
+            .report
+            .rows
+            .iter()
+            .find(|row| row.category == RecordCategory::Deed && row.status == RecordStatus::Present)
+            .expect("deed row");
+        assert_eq!(deed_row.source, "City land records");
+        assert_eq!(
+            deed_row.url,
+            "https://www.burlingtonvt.gov/211/Land-Records"
+        );
+
+        let manifest = prepared.report.manifest_csv_string().expect("manifest");
+        assert!(manifest.contains(
+            "assessor,assessor-card,records/assessor/assessor-card.pdf,City assessor record,https://property.burlingtonvt.gov/,2026-12-01,present"
+        ));
+        assert!(manifest.contains(
+            "deed,deed-index,records/deed/deed-index.pdf,City land records,https://www.burlingtonvt.gov/211/Land-Records,2026-12-01,present"
+        ));
+
+        let empty = dir.join("empty-pack");
+        let missing = prepare_records(
+            &empty,
+            &RecordSources {
+                no_ocr: true,
+                ..RecordSources::default()
+            },
+            &context(links, 0),
+        )
+        .expect("prepare records");
+        let missing_assessor = missing
+            .report
+            .rows
+            .iter()
+            .find(|row| {
+                row.category == RecordCategory::Assessor && row.status == RecordStatus::Missing
+            })
+            .expect("missing assessor row");
+        assert_eq!(missing_assessor.source, "City assessor record");
+        assert_eq!(missing_assessor.url, "https://property.burlingtonvt.gov/");
+        let missing_deed = missing
+            .report
+            .rows
+            .iter()
+            .find(|row| row.category == RecordCategory::Deed && row.status == RecordStatus::Missing)
+            .expect("missing deed row");
+        assert_eq!(missing_deed.source, "City land records");
+        assert_eq!(
+            missing_deed.url,
+            "https://www.burlingtonvt.gov/211/Land-Records"
+        );
 
         let _ = fs::remove_dir_all(dir);
     }

@@ -43,6 +43,7 @@ use crate::town::assessor::AssessorCard;
 use crate::town::deed::DeedReport;
 use crate::town::permits::PermitReport;
 use crate::town::tax::annual_estimate;
+use crate::town::title_case_town;
 use crate::types::{MarketGap, MarketPoint, MarketReport, Parcel, Transfer};
 
 /// The date the local build-cost worksheet figures were read.
@@ -252,8 +253,9 @@ impl ReportData {
         }
 
         if let Some(town) = &self.town {
+            let town_name = title_case_town(&town.town);
             rows.push(SourceRow::new(
-                format!("Killington grand list {}", town.current.year),
+                format!("{town_name} grand list {}", town.current.year),
                 format!(
                     "Assessed value {}",
                     town.current
@@ -267,7 +269,7 @@ impl ReportData {
             if let Some(prior) = &town.prior {
                 let prior_tax = money_float(prior.total_tax);
                 rows.push(SourceRow::new(
-                    format!("Killington grand list {}", prior.year),
+                    format!("{town_name} grand list {}", prior.year),
                     format!(
                         "Prior assessed {}; total tax {}",
                         prior
@@ -3396,7 +3398,7 @@ nonresident estimate $5,700 at rate 1.9000"
     }
 
     #[test]
-    fn unconfigured_town_links_fall_back_to_plain_labels() {
+    fn unconfigured_town_links_fall_back_to_named_labels_and_the_state_directory() {
         let mut data = data();
         data.records = None;
         data.assessor = None;
@@ -3410,16 +3412,78 @@ nonresident estimate $5,700 at rate 1.9000"
         let html = html::render(&data);
 
         assert!(markdown.contains("- Assessor: town lister."));
-        assert!(markdown.contains("- Deed: town clerk."));
+        assert!(markdown.contains(
+            "- Deed: [VMCTA land records directory](https://vmcta.org/Vermont_Land_Records_Online)."
+        ));
         assert!(markdown.contains("- Town zoning / CO / tax bill: town office."));
         assert!(markdown.contains(
             "- Road class: [VTrans town highway map](https://vtrans.vermont.gov/planning/maps/town-maps)."
         ));
         assert!(html.contains("<li>Assessor: town lister.</li>"));
-        assert!(html.contains("<li>Deed: town clerk.</li>"));
+        assert!(html.contains(
+            "<li>Deed: <a href=\"https://vmcta.org/Vermont_Land_Records_Online\">VMCTA land records directory</a>.</li>"
+        ));
         assert!(html.contains("<li>Town zoning / CO / tax bill: town office.</li>"));
         assert!(!markdown.contains("[RECORDhub]("));
         assert!(!markdown.contains("Vermont Parcel Viewer"));
+    }
+
+    #[test]
+    fn burlington_links_name_the_city_offices_in_markdown_and_html() {
+        let mut data = data();
+        data.records = None;
+        data.assessor = None;
+        data.town = None;
+        data.parcel = Some(Parcel {
+            town: "BURLINGTON".to_string(),
+            ..parcel()
+        });
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(
+            markdown.contains(
+                "- Assessor: [City assessor record](https://property.burlingtonvt.gov/)."
+            )
+        );
+        assert!(markdown.contains(
+            "- Deed: [City land records](https://www.burlingtonvt.gov/211/Land-Records)."
+        ));
+        assert!(markdown.contains(
+            "- Town zoning / CO / tax bill: [City tax page](https://www.burlingtonvt.gov/429/Property-Tax-Calculator)."
+        ));
+        assert!(
+            html.contains(
+                "<a href=\"https://property.burlingtonvt.gov/\">City assessor record</a>"
+            )
+        );
+        assert!(html.contains(
+            "<a href=\"https://www.burlingtonvt.gov/211/Land-Records\">City land records</a>"
+        ));
+        assert!(html.contains(
+            "<a href=\"https://www.burlingtonvt.gov/429/Property-Tax-Calculator\">City tax page</a>"
+        ));
+        assert!(!markdown.contains("gis.vgsi.com"));
+        assert!(!markdown.contains("recordhub.cottsystems.com"));
+        assert!(!html.contains("gis.vgsi.com"));
+        assert!(!html.contains("recordhub.cottsystems.com"));
+    }
+
+    #[test]
+    fn town_section_labels_title_case_the_town_name() {
+        let mut data = data();
+        let mut town = town_record();
+        town.town = "SOUTH BURLINGTON".to_string();
+        data.town = Some(town);
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(markdown.contains("South Burlington grand list 2026"));
+        assert!(html.contains("South Burlington grand list 2026"));
+        assert!(!markdown.contains("SOUTH BURLINGTON grand list"));
+        assert!(!html.contains("SOUTH BURLINGTON grand list"));
     }
 
     #[test]

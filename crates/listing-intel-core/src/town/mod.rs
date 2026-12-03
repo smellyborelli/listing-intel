@@ -19,6 +19,7 @@ use grand_list::{GrandListMatch, GrandListRow};
 use tax::TaxRates;
 
 const TOWNS_TOML: &str = include_str!("../../data/towns.toml");
+const TOWN_SOURCES_TOML: &str = include_str!("../../data/town_sources.toml");
 
 /// The Killington VGSI instance.
 pub const VGSI_SEARCH_URL: &str = "https://gis.vgsi.com/KillingtonVT/Search.aspx";
@@ -30,6 +31,8 @@ pub const DEED_SEARCH_URL: &str =
 /// The statewide parcel viewer. It has no documented deep link; a person
 /// searches the SPAN there.
 pub const PARCEL_VIEWER_URL: &str = "https://maps.vcgi.vermont.gov/parcelviewer";
+/// The statewide directory of town land records, for a town with no tenant.
+pub const VMCTA_LAND_RECORDS_URL: &str = "https://vmcta.org/Vermont_Land_Records_Online";
 /// The state survey archive.
 pub const LAND_SURVEY_URL: &str = "https://landsurvey.vermont.gov/";
 /// The statewide town highway map set. It shows the road class.
@@ -63,6 +66,46 @@ fn default_deed_index_thru() -> String {
 #[derive(Debug, Deserialize)]
 struct TownsFile {
     towns: Vec<TownConfig>,
+}
+
+/// A town's semistatic record links, from `data/town_sources.toml`.
+///
+/// An empty URL means the town has no known source; the report prints a plain
+/// label. The labels default so a later town can add a URL alone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TownSources {
+    pub name: String,
+    #[serde(default)]
+    pub assessor_url: String,
+    #[serde(default = "default_assessor_label")]
+    pub assessor_label: String,
+    #[serde(default)]
+    pub land_records_url: String,
+    #[serde(default = "default_land_records_label")]
+    pub land_records_label: String,
+    #[serde(default)]
+    pub tax_url: String,
+    #[serde(default = "default_tax_label")]
+    pub tax_label: String,
+    #[serde(default)]
+    pub permit_portal_url: String,
+}
+
+fn default_assessor_label() -> String {
+    "town lister".to_string()
+}
+
+fn default_land_records_label() -> String {
+    "town clerk".to_string()
+}
+
+fn default_tax_label() -> String {
+    "town office".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct TownSourcesFile {
+    towns: Vec<TownSources>,
 }
 
 /// One town source and the date it was read.
@@ -160,6 +203,32 @@ pub fn town_config(name: &str) -> Option<TownConfig> {
     file.towns
         .into_iter()
         .find(|town| town.name.eq_ignore_ascii_case(name.trim()))
+}
+
+/// The semistatic record sources for a town, matched without case.
+pub fn town_sources(name: &str) -> Option<TownSources> {
+    let file: TownSourcesFile = toml::from_str(TOWN_SOURCES_TOML).ok()?;
+    file.towns
+        .into_iter()
+        .find(|town| town.name.eq_ignore_ascii_case(name.trim()))
+}
+
+/// `KILLINGTON` becomes `Killington`; `SOUTH BURLINGTON` becomes
+/// `South Burlington`. Report labels use this so they do not shout.
+pub fn title_case_town(name: &str) -> String {
+    name.split_whitespace()
+        .map(|word| {
+            let mut characters = word.chars();
+            match characters.next() {
+                Some(first) => {
+                    let rest = characters.as_str().to_ascii_lowercase();
+                    format!("{}{rest}", first.to_uppercase())
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The named gap used when a town has no adapter. The record is `None`; this
@@ -726,6 +795,47 @@ mod tests {
         assert!(town_config("EXAMPLE").is_none());
         assert!(not_configured_gap("EXAMPLE").contains("No town adapter"));
         assert!(default_town_cache_dir("KILLINGTON").ends_with("town/killington"));
+    }
+
+    #[test]
+    fn the_registry_reads_burlington_without_case() {
+        let sources = town_sources("burlington").expect("registry entry");
+
+        assert_eq!(sources.name, "BURLINGTON");
+        assert_eq!(sources.assessor_url, "https://property.burlingtonvt.gov/");
+        assert_eq!(sources.assessor_label, "City assessor record");
+        assert_eq!(
+            sources.land_records_url,
+            "https://www.burlingtonvt.gov/211/Land-Records"
+        );
+        assert_eq!(sources.land_records_label, "City land records");
+        assert_eq!(
+            sources.tax_url,
+            "https://www.burlingtonvt.gov/429/Property-Tax-Calculator"
+        );
+        assert_eq!(sources.tax_label, "City tax page");
+        assert!(sources.permit_portal_url.is_empty());
+        assert!(town_sources("EXAMPLE").is_none());
+    }
+
+    #[test]
+    fn a_registry_entry_may_add_one_url_and_keep_the_default_labels() {
+        let sources: TownSources = toml::from_str(
+            "name = \"EXAMPLE\"\nassessor_url = \"https://example.test/assessor\"\n",
+        )
+        .expect("town sources");
+
+        assert_eq!(sources.assessor_label, "town lister");
+        assert!(sources.land_records_url.is_empty());
+        assert_eq!(sources.land_records_label, "town clerk");
+        assert_eq!(sources.tax_label, "town office");
+    }
+
+    #[test]
+    fn town_names_title_case_for_report_labels() {
+        assert_eq!(title_case_town("KILLINGTON"), "Killington");
+        assert_eq!(title_case_town("SOUTH BURLINGTON"), "South Burlington");
+        assert_eq!(title_case_town(""), "");
     }
 
     #[test]

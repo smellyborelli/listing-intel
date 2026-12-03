@@ -9,7 +9,7 @@ use crate::report::{
 };
 use crate::town::assessor::AssessorCard;
 use crate::town::permits::{PermitProject, PermitStatus};
-use crate::town::{LAND_SURVEY_URL, TOWN_HIGHWAY_MAP_URL};
+use crate::town::{LAND_SURVEY_URL, TOWN_HIGHWAY_MAP_URL, title_case_town};
 
 /// Render the whole pack as Markdown.
 pub fn render(data: &ReportData) -> String {
@@ -123,14 +123,17 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
         .unwrap_or_default();
 
     if !saved.contains("assessor-card") {
-        match (&links.vgsi_url, &links.listers_url) {
-            (Some(url), _) => {
-                let _ = writeln!(out, "- Assessor: [VGSI card]({url}).");
+        match &links.assessor_url {
+            Some(url) => {
+                let label = links.assessor_label.as_deref().unwrap_or("town lister");
+                let _ = writeln!(out, "- Assessor: [{label}]({url}).");
             }
-            (None, Some(url)) => {
-                let _ = writeln!(out, "- Assessor: [town lister]({url}).");
-            }
-            (None, None) => out.push_str("- Assessor: town lister.\n"),
+            None => match &links.listers_url {
+                Some(url) => {
+                    let _ = writeln!(out, "- Assessor: [town lister]({url}).");
+                }
+                None => out.push_str("- Assessor: town lister.\n"),
+            },
         }
     }
 
@@ -151,11 +154,17 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
     }
 
     if !saved.contains("deed-index") {
-        match &links.deed_url {
+        match &links.land_records_url {
             Some(url) => {
-                let _ = writeln!(out, "- Deed: [RECORDhub]({url}).");
+                let label = links.land_records_label.as_deref().unwrap_or("town clerk");
+                let _ = writeln!(out, "- Deed: [{label}]({url}).");
             }
-            None => out.push_str("- Deed: town clerk.\n"),
+            None => match &links.deed_url {
+                Some(url) => {
+                    let _ = writeln!(out, "- Deed: [RECORDhub]({url}).");
+                }
+                None => out.push_str("- Deed: town clerk.\n"),
+            },
         }
     }
 
@@ -163,11 +172,17 @@ fn pull_these_yourself(out: &mut String, data: &ReportData, links: &ParcelLinks)
         && saved.contains("certificate-of-occupancy")
         && saved.contains("tax-bill"))
     {
-        match &links.town_office_url {
+        match &links.tax_url {
             Some(url) => {
-                let _ = writeln!(out, "- Town zoning / CO / tax bill: [town office]({url}).");
+                let label = links.tax_label.as_deref().unwrap_or("town office");
+                let _ = writeln!(out, "- Town zoning / CO / tax bill: [{label}]({url}).");
             }
-            None => out.push_str("- Town zoning / CO / tax bill: town office.\n"),
+            None => match &links.town_office_url {
+                Some(url) => {
+                    let _ = writeln!(out, "- Town zoning / CO / tax bill: [town office]({url}).");
+                }
+                None => out.push_str("- Town zoning / CO / tax bill: town office.\n"),
+            },
         }
     }
 
@@ -200,7 +215,11 @@ fn section_subject(out: &mut String, data: &ReportData, date: Option<&str>) {
             ];
             match &data.town {
                 Some(town) => {
-                    let source = format!("Killington grand list {}", town.current.year);
+                    let source = format!(
+                        "{} grand list {}",
+                        title_case_town(&town.town),
+                        town.current.year
+                    );
                     let town_date = town.current.retrieved_at.as_str();
                     rows.push(sourced_row(
                         "Owner of record",
@@ -417,12 +436,13 @@ fn town_text_priority(label: &str) -> u8 {
 }
 
 fn town_rows(town: &crate::town::TownRecord, generated_at: &str) -> Vec<Vec<String>> {
-    let current_source = format!("Killington grand list {}", town.current.year);
+    let town_name = title_case_town(&town.town);
+    let current_source = format!("{town_name} grand list {}", town.current.year);
     let current_date = town.current.retrieved_at.as_str();
     let prior = town.prior.as_ref();
     let prior_source = prior
-        .map(|row| format!("Killington grand list {}", row.year))
-        .unwrap_or_else(|| "Killington grand list".to_string());
+        .map(|row| format!("{town_name} grand list {}", row.year))
+        .unwrap_or_else(|| format!("{town_name} grand list"));
     let prior_date = prior
         .map(|row| row.retrieved_at.as_str())
         .unwrap_or(generated_at);
