@@ -18,8 +18,7 @@ pub const COUNTIES_URL: &str = "https://services1.arcgis.com/BkFxaEFNwHqX3tAw/ar
 pub const CENSUS_GEOCODER: &str =
     "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress";
 
-const PARCEL_FIELDS: &str =
-    "SPAN,PARCID,TOWN,E911ADDR,ACRESGL,LAND_LV,IMPRV_LV,GLYEAR,OWNER1,OWNER2,PROPTYPE,HSDECL";
+const PARCEL_FIELDS: &str = "SPAN,PARCID,TOWN,E911ADDR,ACRESGL,LAND_LV,IMPRV_LV,REAL_FLV,GLYEAR,OWNER1,OWNER2,PROPTYPE,HSDECL";
 const E911_FIELDS: &str = "SPAN,PRIMARYADDRESS,TOWNNAME";
 const TRANSFER_FIELDS: &str =
     "span,closeDate,ValPdOrTrn,TownBkNum,TownPgNum,prTxEx,TownGlCat,landSize,TownGlValu";
@@ -1036,12 +1035,18 @@ fn parse_parcel_attributes(attrs: &Value) -> Option<Parcel> {
     let span = string_field(attrs, "SPAN")?;
     let land_value = int_field(attrs, "LAND_LV");
     let improvement_value = int_field(attrs, "IMPRV_LV");
+    let real_value = int_field(attrs, "REAL_FLV");
     // A missing component is unknown, not zero. Only a pair of reported
-    // components supports a total.
-    let total_value = match (land_value, improvement_value) {
+    // components supports a split total. A zero or absent split means the
+    // layer did not carry the split, so `REAL_FLV` is the total.
+    let split_total = match (land_value, improvement_value) {
         (Some(land), Some(improvement)) => Some(land + improvement),
         _ => None,
     };
+    let total_value = split_total
+        .filter(|value| *value != 0)
+        .or(real_value)
+        .or(split_total);
 
     Some(Parcel {
         span,
@@ -1660,6 +1665,60 @@ mod tests {
         assert_eq!(parcel.land_value, Some(0));
         assert_eq!(parcel.improvement_value, Some(0));
         assert_eq!(parcel.total_value, Some(0));
+    }
+
+    #[test]
+    fn a_zero_split_falls_back_to_the_real_value_total() {
+        let body = json!({
+            "features": [{
+                "attributes": {
+                    "SPAN": "999-999-10001",
+                    "LAND_LV": 0,
+                    "IMPRV_LV": 0,
+                    "REAL_FLV": 293_340
+                }
+            }]
+        });
+        let parcel = parse_parcel_body(&body).expect("parcel");
+
+        assert!(PARCEL_FIELDS.contains("REAL_FLV"));
+        assert_eq!(parcel.land_value, Some(0));
+        assert_eq!(parcel.improvement_value, Some(0));
+        assert_eq!(parcel.total_value, Some(293_340));
+    }
+
+    #[test]
+    fn an_absent_split_falls_back_to_the_real_value_total() {
+        let body = json!({
+            "features": [{
+                "attributes": {
+                    "SPAN": "999-999-10001",
+                    "REAL_FLV": 293_340
+                }
+            }]
+        });
+        let parcel = parse_parcel_body(&body).expect("parcel");
+
+        assert_eq!(parcel.land_value, None);
+        assert_eq!(parcel.improvement_value, None);
+        assert_eq!(parcel.total_value, Some(293_340));
+    }
+
+    #[test]
+    fn a_reported_split_wins_over_the_real_value_total() {
+        let body = json!({
+            "features": [{
+                "attributes": {
+                    "SPAN": "999-999-10001",
+                    "LAND_LV": 50_000,
+                    "IMPRV_LV": 200_000,
+                    "REAL_FLV": 300_000
+                }
+            }]
+        });
+        let parcel = parse_parcel_body(&body).expect("parcel");
+
+        assert_eq!(parcel.total_value, Some(250_000));
     }
 
     #[test]

@@ -31,4 +31,5 @@ permit_portal_url = "https://www.montpelier-vt.org/228/Planning-Community-Develo
 
 `grand_list_year` overrides the VCGI `GLYEAR` the parcel layer carries, which
 lags a town's reappraisal. The report's `Grand list year` row uses it when
-present.
+present. The VCGI source row keeps the parcel layer's own `GLYEAR`, so the
+registry's year never appears on the VCGI row in `sources.csv`.

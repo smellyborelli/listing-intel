@@ -401,15 +401,26 @@ fn section_subject(out: &mut String, data: &ReportData) {
                         &source,
                         town_date,
                     ));
-                    if parcel.total_value == Some(0)
-                        && town.current.assessed.is_some_and(|value| value != 0)
-                    {
-                        rows.push(sourced_row(
-                            "VCGI value",
-                            "$0 (stale)",
-                            "VCGI parcels",
-                            date,
-                        ));
+                    if town.current.assessed.is_some_and(|value| value != 0) {
+                        let vcgi_year = parcel
+                            .vcgi_year()
+                            .map(|year| year.to_string())
+                            .unwrap_or_else(|| "year not reported".to_string());
+                        match parcel.total_value {
+                            Some(total) if total != 0 => rows.push(sourced_row(
+                                "VCGI value",
+                                &format!("${} ({vcgi_year})", money(total)),
+                                "VCGI parcels",
+                                date,
+                            )),
+                            Some(0) => rows.push(sourced_row(
+                                "VCGI value",
+                                "$0 (stale)",
+                                "VCGI parcels",
+                                date,
+                            )),
+                            _ => {}
+                        }
                     }
                 }
                 None => {

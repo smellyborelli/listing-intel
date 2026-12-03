@@ -334,24 +334,26 @@ impl ReportData {
                     ));
                 }
             }
-            if let Some(year) = self.grand_list_year() {
-                let registry = self
-                    .town_sources()
-                    .filter(|sources| sources.grand_list_year == Some(year));
-                match registry {
-                    Some(sources) => rows.push(SourceRow::new(
-                        format!("{} grand list", title_case_town(&parcel.town)),
-                        format!("Grand list year {year}"),
-                        sources.grand_list_url.trim().to_string(),
-                        generated_at.clone(),
-                    )),
-                    None => rows.push(SourceRow::new(
-                        source,
-                        format!("Grand list year {year}"),
-                        PARCEL_LAYER,
-                        date.clone(),
-                    )),
-                }
+            // The VCGI row states the parcel layer's own GLYEAR. The town
+            // registry's published year is the town row's fact, never the
+            // parcel layer's, so the override stays out of this row.
+            if let Some(year) = parcel.vcgi_year() {
+                rows.push(SourceRow::new(
+                    source,
+                    format!("Grand list year {year}"),
+                    PARCEL_LAYER,
+                    date.clone(),
+                ));
+            }
+            if let Some(sources) = self.town_sources()
+                && let Some(year) = sources.grand_list_year
+            {
+                rows.push(SourceRow::new(
+                    format!("{} grand list", title_case_town(&parcel.town)),
+                    format!("Grand list year {year}"),
+                    sources.grand_list_url.trim().to_string(),
+                    generated_at.clone(),
+                ));
             }
         }
 
@@ -4920,6 +4922,92 @@ mod tests {
             "https://www.montpelier-vt.org/DocumentCenter/View/12867"
         );
         assert_eq!(row.source, "Montpelier grand list");
+
+        let vcgi = data
+            .source_rows()
+            .into_iter()
+            .find(|row| row.source == "VCGI parcels" && row.figure == "Grand list year 2025")
+            .expect("VCGI year source row");
+        assert_eq!(vcgi.url, PARCEL_LAYER);
+    }
+
+    #[test]
+    fn the_subject_shows_the_vcgi_total_from_real_flv_with_its_year() {
+        let mut data = data();
+        data.town = Some(town_record());
+        let parcel = data.parcel.as_mut().unwrap();
+        parcel.land_value = Some(0);
+        parcel.improvement_value = Some(0);
+        parcel.total_value = Some(293_340);
+        parcel.gl_year = Some(2025);
+
+        let markdown = markdown::render(&data);
+        let html = html::render(&data);
+
+        assert!(
+            markdown.contains("| VCGI value | $293,340 (2025) | VCGI parcels |"),
+            "markdown misses the VCGI total: {markdown}"
+        );
+        assert!(
+            html.contains("<td>VCGI value</td><td>$293,340 (2025)</td><td>VCGI parcels</td>"),
+            "html misses the VCGI total"
+        );
+        assert!(!markdown.contains("$0 (stale)"));
+        assert!(!html.contains("$0 (stale)"));
+    }
+
+    #[test]
+    fn the_vcgi_source_row_keeps_the_parcel_layers_year() {
+        let mut data = data();
+        data.town = Some(town_record());
+        let parcel = data.parcel.as_mut().unwrap();
+        parcel.land_value = Some(0);
+        parcel.improvement_value = Some(0);
+        parcel.total_value = Some(293_340);
+        parcel.gl_year = Some(2025);
+
+        let rows = data.source_rows();
+        let vcgi_year = rows
+            .iter()
+            .find(|row| row.source == "VCGI parcels" && row.figure == "Grand list year 2025")
+            .expect("VCGI year row");
+        assert_eq!(vcgi_year.url, PARCEL_LAYER);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.source == "VCGI parcels" && row.figure == "Grand list year 2026"),
+            "the VCGI row carries the town's year"
+        );
+        let town_row = rows
+            .iter()
+            .find(|row| row.source == "Killington grand list 2026")
+            .expect("town row");
+        assert_eq!(town_row.figure, "Assessed value 250,000");
+
+        let csv = data.sources_csv_string().expect("sources csv");
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let records: Vec<csv::StringRecord> = reader
+            .records()
+            .map(|row| row.expect("sources row"))
+            .collect();
+        let vcgi_row = records
+            .iter()
+            .find(|row| &row[0] == "VCGI parcels")
+            .expect("VCGI source row");
+        assert!(
+            vcgi_row[1].contains("Grand list year 2025"),
+            "sources.csv misses the VCGI year: {csv}"
+        );
+        assert!(
+            !vcgi_row[1].contains("Grand list year 2026"),
+            "sources.csv gives the VCGI row the town's year: {csv}"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|row| &row[0] == "Killington grand list 2026"),
+            "sources.csv misses the town row"
+        );
     }
 
     #[test]

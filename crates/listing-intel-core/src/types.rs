@@ -20,6 +20,9 @@ pub struct Parcel {
     pub acres: Option<f64>,
     pub land_value: Option<i64>,
     pub improvement_value: Option<i64>,
+    /// The value total: the reported land+improvement split when it is
+    /// nonzero, otherwise VCGI's `REAL_FLV`, which still carries the total
+    /// when the split is zero or absent.
     pub total_value: Option<i64>,
     /// The grand list year the pack states: the town registry's published
     /// year when it has one, otherwise the VCGI `GLYEAR` below.
@@ -27,6 +30,14 @@ pub struct Parcel {
     /// The raw VCGI `GLYEAR`, kept when the registry overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vcgi_gl_year: Option<i32>,
+}
+
+impl Parcel {
+    /// The parcel layer's own grand list year. The registry's published year
+    /// lives in `gl_year`; `vcgi_gl_year` keeps the raw `GLYEAR` in that case.
+    pub fn vcgi_year(&self) -> Option<i32> {
+        self.vcgi_gl_year.or(self.gl_year)
+    }
 }
 
 /// One property transfer row.

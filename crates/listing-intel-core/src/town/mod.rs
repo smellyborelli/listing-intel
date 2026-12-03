@@ -477,16 +477,29 @@ fn vcgi_conflicts(parcel: &Parcel, current: &GrandListRow) -> Vec<String> {
     }
     if let Some(assessed) = current.assessed.filter(|value| *value != 0) {
         let town_value = money(assessed);
-        for (label, value) in [
-            ("land value", parcel.land_value),
-            ("improvement value", parcel.improvement_value),
-            ("total value", parcel.total_value),
-        ] {
-            if value == Some(0) {
-                conflicts.push(format!(
-                    "VCGI {label} is $0 while the town assessment is ${town_value}"
-                ));
+        let vcgi_year = parcel
+            .vcgi_year()
+            .map(|year| year.to_string())
+            .unwrap_or_else(|| "year not reported".to_string());
+        match parcel.total_value {
+            Some(total) if total != 0 => {
+                // A reported split explains the total. A zero or absent
+                // split means the layer reported only `REAL_FLV`, so the
+                // comparison uses that total, never a component zero.
+                let split_missing = parcel.land_value.unwrap_or(0) == 0
+                    || parcel.improvement_value.unwrap_or(0) == 0;
+                if split_missing && total != assessed {
+                    conflicts.push(format!(
+                        "VCGI {vcgi_year} total value ${} vs town {} assessment ${town_value}",
+                        money(total),
+                        current.year
+                    ));
+                }
             }
+            _ => conflicts.push(format!(
+                "VCGI {vcgi_year} total value not reported; town {} assessment is ${town_value}",
+                current.year
+            )),
         }
     }
     conflicts
@@ -986,7 +999,15 @@ mod tests {
             record
                 .conflicts
                 .iter()
-                .any(|conflict| conflict.contains("VCGI total value is $0"))
+                .any(|conflict| conflict.contains("VCGI 2025 total value not reported")),
+            "conflicts: {:?}",
+            record.conflicts
+        );
+        assert!(
+            !record
+                .conflicts
+                .iter()
+                .any(|conflict| conflict.contains("$0"))
         );
         assert_eq!(transport.downloads.get(), 0);
         assert_eq!(record.sources.len(), 3);
@@ -1066,6 +1087,37 @@ mod tests {
         assert!(matches!(error, Error::TownGap(_)));
         assert!(error.to_string().contains("99999"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_zero_split_compares_the_real_flv_total_with_the_town_assessment() {
+        let current = GrandListRow {
+            year: 2026,
+            owner: "SAMPLE".to_string(),
+            address: "1 TEST ROAD".to_string(),
+            parcel_no: "99-001".to_string(),
+            span_suffix: "10001".to_string(),
+            acres: Some(1.0),
+            assessed: Some(250_000),
+            homestead: Some(250_000),
+            cat: None,
+            total_tax: None,
+            source_url: String::new(),
+            retrieved_at: String::new(),
+        };
+        let mut subject = parcel("999-999-10001", "1 TEST ROAD", "SAMPLE OWNER ONE", 1.0);
+        subject.land_value = Some(0);
+        subject.improvement_value = Some(0);
+        subject.total_value = Some(293_340);
+        subject.gl_year = Some(2025);
+
+        let conflicts = vcgi_conflicts(&subject, &current);
+
+        assert_eq!(
+            conflicts,
+            vec!["VCGI 2025 total value $293,340 vs town 2026 assessment $250,000".to_string()]
+        );
+        assert!(!conflicts.iter().any(|conflict| conflict.contains("$0")));
     }
 
     #[test]
