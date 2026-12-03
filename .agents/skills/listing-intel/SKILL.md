@@ -139,6 +139,12 @@ the homestead/nonhomestead split, each rate, and any water, sewer, CSO, or
 other benefit charge the rate card states. The report prints it on the
 `Tax basis:` line under the Deal sheet tax row.
 
+Say whether the *rate* carries a water/sewer/CSO component; never write that
+the parcel has no sewer or no water. A separate district assessment can exist
+outside the rate. Check the town's utility pages and warrants; when one bills
+the parcel, name it in the tax basis. "The rate has no sewer component" is
+true; "no sewer" is not.
+
 When you read the CAMA property card, pass the card's note and its exact page:
 `--cama-note "<owner, sale, beds, or stale values the card shows>"` and
 `--cama-source-url "<the card URL>"`. The report prints them in
