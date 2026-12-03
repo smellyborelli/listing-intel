@@ -170,6 +170,13 @@ impl<T: Transport> VcgiClient<T> {
         Ok(response.body)
     }
 
+    /// A lookup whose failure is a miss, not an error. The E911 layer now
+    /// answers `499 Token Required` for every query; a gated layer must not
+    /// abort the Census envelope fallback that can still resolve the address.
+    fn optional_get(&self, url: &str) -> Option<Value> {
+        self.get(url).ok()
+    }
+
     fn parcel_online(&self, address: &str, town: Option<&str>) -> Result<ParcelReport> {
         let forms = address_forms(address);
         if forms.is_empty() {
@@ -191,10 +198,13 @@ impl<T: Transport> VcgiClient<T> {
             }
         }
 
-        // Fallback 1: E911 point, then the parcel row by SPAN.
+        // Fallback 1: E911 point, then the parcel row by SPAN. A gated E911
+        // lookup is a miss; fallback 3 below still gets its turn.
         for form in &forms {
             let url = e911_lookup_url(form, town);
-            let body = self.get(&url)?;
+            let Some(body) = self.optional_get(&url) else {
+                continue;
+            };
             if let Some(candidate) = parse_e911_feature(&body) {
                 let parcel_url = parcel_by_span_url(&candidate.span);
                 let parcel_body = self.get(&parcel_url)?;
@@ -220,39 +230,41 @@ impl<T: Transport> VcgiClient<T> {
         // Fallback 2: E911 by house number, then filter by the street tokens.
         if let (Some(town), Some(house)) = (town, house_number(&street)) {
             let url = e911_house_url(house, Some(town));
-            let body = self.get(&url)?;
-            let candidates = matching_e911_candidates(&body, &street);
-            match candidates.len() {
-                1 => {
-                    let candidate = &candidates[0];
-                    let parcel_url = parcel_by_span_url(&candidate.span);
-                    let parcel_body = self.get(&parcel_url)?;
-                    if let Some(parcel) = parse_parcel_body(&parcel_body) {
-                        let note = format!(
-                            "Address matched E911 \"{}\" by house number; confirm the stored address.",
-                            candidate.address
-                        );
-                        return self.report_for(
-                            parcel,
-                            vec![
-                                source(&url, &self.retrieved_at),
-                                source(&parcel_url, &self.retrieved_at),
-                            ],
-                            Some(note),
-                        );
+            // A gated E911 lookup is a miss, not a fatal error.
+            if let Some(body) = self.optional_get(&url) {
+                let candidates = matching_e911_candidates(&body, &street);
+                match candidates.len() {
+                    1 => {
+                        let candidate = &candidates[0];
+                        let parcel_url = parcel_by_span_url(&candidate.span);
+                        let parcel_body = self.get(&parcel_url)?;
+                        if let Some(parcel) = parse_parcel_body(&parcel_body) {
+                            let note = format!(
+                                "Address matched E911 \"{}\" by house number; confirm the stored address.",
+                                candidate.address
+                            );
+                            return self.report_for(
+                                parcel,
+                                vec![
+                                    source(&url, &self.retrieved_at),
+                                    source(&parcel_url, &self.retrieved_at),
+                                ],
+                                Some(note),
+                            );
+                        }
                     }
+                    count if count > 1 => {
+                        return Err(Error::NoParcelAmbiguous {
+                            address: address.to_string(),
+                            candidates: candidate_addresses(
+                                candidates
+                                    .iter()
+                                    .map(|candidate| candidate.address.as_str()),
+                            ),
+                        });
+                    }
+                    _ => {}
                 }
-                count if count > 1 => {
-                    return Err(Error::NoParcelAmbiguous {
-                        address: address.to_string(),
-                        candidates: candidate_addresses(
-                            candidates
-                                .iter()
-                                .map(|candidate| candidate.address.as_str()),
-                        ),
-                    });
-                }
-                _ => {}
             }
         }
 
@@ -1484,6 +1496,103 @@ mod tests {
         let note = report.match_note.expect("note");
         assert!(note.contains("1 US ROUTE 4"));
         assert!(note.contains("1 3 ROUTE 4"));
+    }
+
+    /// The E911 layer answers `499 Token Required` for both query shapes;
+    /// the Census point and parcel envelope must still resolve the address.
+    struct GatedE911Transport {
+        envelope_empty: bool,
+    }
+
+    impl Transport for GatedE911Transport {
+        fn get_json(&self, url: &str) -> Result<JsonResponse> {
+            let body = if url.starts_with(E911_LAYER) {
+                json!({"error": {"code": 499, "message": "Token Required"}})
+            } else if url.starts_with(CENSUS_GEOCODER) {
+                json!({
+                    "result": {
+                        "addressMatches": [{
+                            "coordinates": {"x": -72.78, "y": 43.66},
+                            "addressComponents": {"city": "Killington"}
+                        }]
+                    }
+                })
+            } else if url.starts_with(PARCEL_LAYER) && url.contains("esriGeometryEnvelope") {
+                if self.envelope_empty {
+                    json!({"features": []})
+                } else {
+                    json!({
+                        "features": [{
+                            "attributes": {
+                                "SPAN": "999-999-50001",
+                                "E911ADDR": "123 TEST ROAD",
+                                "PROPTYPE": "PARCEL"
+                            }
+                        }]
+                    })
+                }
+            } else if url.starts_with(PARCEL_LAYER) && url.contains("SPAN%20%3D") {
+                json!({
+                    "features": [{
+                        "attributes": {
+                            "SPAN": "999-999-50001",
+                            "TOWN": "KILLINGTON",
+                            "E911ADDR": "123 TEST ROAD",
+                            "ACRESGL": 2.5,
+                            "LAND_LV": 100_000,
+                            "IMPRV_LV": 200_000,
+                            "GLYEAR": 1998,
+                            "OWNER1": "SAMPLE OWNER",
+                            "PROPTYPE": "PARCEL"
+                        }
+                    }]
+                })
+            } else {
+                json!({"features": []})
+            };
+            Ok(JsonResponse { status: 200, body })
+        }
+    }
+
+    #[test]
+    fn a_gated_e911_layer_falls_through_to_the_census_envelope() {
+        let report = VcgiClient::online(GatedE911Transport {
+            envelope_empty: false,
+        })
+        .parcel("123 Test Road, Killington, VT", Some("KILLINGTON"))
+        .expect("the census envelope must still resolve the address");
+
+        assert_eq!(report.parcel.span, "999-999-50001");
+        assert_eq!(report.parcel.address, "123 TEST ROAD");
+        assert_eq!(report.parcel.total_value, Some(300_000));
+        assert_eq!(report.sources.len(), 3);
+        assert_eq!(report.sources[0].url, parcel_envelope_url(43.66, -72.78));
+        assert_eq!(report.sources[1].url, parcel_by_span_url("999-999-50001"));
+        assert!(
+            !report
+                .sources
+                .iter()
+                .any(|source| source.url.starts_with(E911_LAYER)),
+            "a gated E911 lookup must not be reported as a source"
+        );
+    }
+
+    #[test]
+    fn a_gated_e911_layer_with_no_envelope_candidate_is_the_normal_no_parcel_error() {
+        let error = VcgiClient::online(GatedE911Transport {
+            envelope_empty: true,
+        })
+        .parcel("123 Test Road, Killington, VT", Some("KILLINGTON"))
+        .expect_err("no parcel");
+
+        match error {
+            Error::NoParcel { address, lat, lon } => {
+                assert_eq!(address, "123 Test Road, Killington, VT");
+                assert_eq!(lat, 43.66);
+                assert_eq!(lon, -72.78);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     #[test]
